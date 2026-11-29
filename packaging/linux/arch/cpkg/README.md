@@ -5,7 +5,7 @@
 - `cirrus-<版本>-1-x86_64.pkg.tar.zst`
 - `cirrus-<版本>-1-aarch64.pkg.tar.zst`
 
-`publish.sh` 先核对 Release 的源码提交和 SHA-256，再调用检出的包仓库 `.github/scripts/publish-oci-package.sh`。OCI 编码、上传和不可变版本校验只有包仓库这一处实现；本目录不复制上传器，不重新构建或改名 Arch 包。
+`check-source.sh` 检查包仓库的发布器和 `cirrus` 目录条目。`publish.sh` 先核对 Release 的源码提交和 SHA-256，再调用检出的包仓库 `.github/scripts/publish-oci-package.sh`。OCI 编码、上传和不可变版本校验只有包仓库这一处实现；本目录不复制上传器，不重新构建或改名 Arch 包。GitHub 标签、草稿和跨平台产物由 [`packaging/release/`](../../../release/) 管理。
 
 Release 使用 `packages: write` 的工作流令牌发布到 `ghcr.io/wxmyyds/cirrus`，无需个人令牌或跨仓库 Actions 写权限。包目录与 OCI 读取协议由 `arch-cloud-pkgs` 维护。两个架构使用同一版本的 OCI index，cpkg 按本机架构选择并验证对应包，不改选其他架构。
 

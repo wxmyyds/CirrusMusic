@@ -145,7 +145,7 @@ jobs:
 
       - name: Verify complete platform inventory and checksums
         run: |
-          python3 packaging/release-inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
           printf 'Source: `%s`\n\nTag: `%s`\n\nAll platform assets and the independent library source archive verified.\n' \
             "$SOURCE_COMMIT" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
@@ -200,7 +200,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          existing=$(bash packaging/publish-release.sh --lookup)
+          existing=$(bash packaging/release/publish.sh --lookup)
           echo "existing=$existing" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         if: steps.recovery.outputs.existing == 'false'
@@ -216,7 +216,7 @@ jobs:
         if: steps.recovery.outputs.existing == 'false'
         run: |
           set -euo pipefail
-          python3 packaging/release-inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
           cmp -- dist/BUILD-METADATA.json verified/BUILD-METADATA.json
           cmp -- dist/SHA256SUMS.txt verified/SHA256SUMS.txt
       - name: Install Arch package metadata tools
@@ -233,4 +233,4 @@ jobs:
       - name: Publish the same assets to cpkg and GitHub
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/publish-release.sh build/cpkg-repository
+        run: bash packaging/release/publish.sh build/cpkg-repository

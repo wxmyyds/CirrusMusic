@@ -13,11 +13,14 @@ packaging/
 │   │   └── patches/
 │   └── fedora/
 │       └── patches/
-├── windows/
-└── macos/
+├── macos/
+├── release/
+└── windows/
 ```
 
 Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging/linux/`；发行版打包入口放在各自子目录。跨平台依赖脚本和版本清单位于 `packaging/` 根目录；许可证原文位于 `third_party/licenses/`，截图位于 `resources/screenshots/`。Arch 始终使用标准 `.pkg.tar.zst` 后缀。
+
+跨平台发布脚本位于 [`packaging/release/`](release/)：`inventory.py` 核对所有平台产物和独立库源码归档，`publish.sh` 管理 GitHub 标签及草稿、校验并恢复发布资产，再调用 cpkg 发布两个 Arch 包。仅供 cpkg 使用的目录预检和 OCI 发布脚本位于 [`packaging/linux/arch/cpkg/`](linux/arch/cpkg/)。
 
 ## 工作流分工
 

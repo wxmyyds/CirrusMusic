@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Formal release only, after the read-only inventory/cpkg validation has passed.
+# Publish the cross-platform GitHub Release and pass its Arch assets to cpkg.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]] || { echo '该操作需要通过 GitHub Actions 执行。' >&2; exit 1; }
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 mode=${1:?missing pinned cpkg checkout or --lookup}
 : "${GH_REPO:?}" "${GH_TOKEN:?}" "${VERSION:?}" "${SOURCE_COMMIT:?}" "${TAG:?}"
 cd "$root"
@@ -16,7 +16,7 @@ assert_tag() {
 }
 
 verify_files() {
-    python3 packaging/release-inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" "$1"
+    python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" "$1"
 }
 
 # A draft is durable, unlike Actions artifacts. Once complete it is the only
