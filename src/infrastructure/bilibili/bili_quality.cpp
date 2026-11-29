@@ -240,8 +240,11 @@ QString streamKeyOf(const AudioStream& stream, const QString& bvid, const QStrin
     } else {
         // A tag or rounded bitrate alone does not identify an ID-less DASH track. Use its
         // representation metadata, not its rotating URL or optionally probed size.
-        const QJsonArray descriptor{tag, stream.mimeType, stream.codecs,
-                                    QString::number(stream.dashBandwidthBps)};
+        QJsonArray descriptor{tag, stream.mimeType, stream.codecs,
+                              QString::number(stream.dashBandwidthBps)};
+        // If playurl reports a digest, a changed or missing digest is a different key.
+        if (!stream.md5.isEmpty())
+            descriptor.append(QString::fromLatin1(stream.md5));
         const auto encoded = QJsonDocument(descriptor).toJson(QJsonDocument::Compact);
         const auto hash = QCryptographicHash::hash(encoded, QCryptographicHash::Sha256);
         part = QStringLiteral("dash-") + QString::fromLatin1(hash.toHex());

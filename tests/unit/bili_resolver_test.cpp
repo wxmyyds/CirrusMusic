@@ -147,28 +147,48 @@ class BiliResolverTest : public QObject
         QVERIFY(std::holds_alternative<PlaybackFailure>(failed));
     }
 
+    void renewalPinsIdlessDashWithoutSubstitution_data()
+    {
+        QTest::addColumn<bool>("withDigest");
+        QTest::newRow("representation") << false;
+        QTest::newRow("representation-and-digest") << true;
+    }
+
     void renewalPinsIdlessDashWithoutSubstitution()
     {
+        QFETCH(bool, withDigest);
         Catalog catalog;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
-        auto renewed = kIdlessDash;
+        const QByteArray digest(32, 'a');
+        const QByteArray original =
+            withDigest ? "{\"md5\":\"" + digest + "\"," + kIdlessDash.mid(1) : kIdlessDash;
+        auto renewed = original;
+        if (withDigest)
+            renewed.replace(digest, digest.toUpper()); // same digest, different API casing
         renewed.replace("cn.bilivideo.com/dash.mp4?deadline=1",
                         "upos-sz.bilivideo.com/renewed.mp4?deadline=2");
-        auto bandwidth = kIdlessDash;
+        auto bandwidth = original;
         bandwidth.replace("192000", "192001"); // same rounded kbps and quality band
-        auto codec = kIdlessDash;
+        auto codec = original;
         codec.replace("mp4a.40.2", "mp4a.40.5"); // different representation, same decoder format
-        auto mime = kIdlessDash;
+        auto mime = original;
         mime.replace("audio/mp4", "video/mp4");
-        const QByteArray withId = "{\"id\":30280," + kIdlessDash.mid(1);
+        const QByteArray withId = "{\"id\":30280," + original.mid(1);
         const auto siblings = withId + ',' + bandwidth + ',' + codec + ',' + mime;
 
         fake->plans = test::biliResolveSized();
-        fake->plans.last() = test::biliJson(playUrl(kIdlessDash, kProgressive));
+        fake->plans.last() = test::biliJson(playUrl(original, kProgressive));
         fake->plans.append(test::biliJson(playUrl(siblings + ',' + renewed, kProgressive)));
         fake->plans.append(test::biliJson(playUrl(siblings, kProgressive)));
-        fake->plans.append(test::biliJson(playUrl(renewed + ',' + kIdlessDash, kProgressive)));
+        fake->plans.append(test::biliJson(playUrl(renewed + ',' + original, kProgressive)));
+        if (withDigest) {
+            auto differentBytes = renewed;
+            differentBytes.replace(digest.toUpper(), QByteArray(32, 'b'));
+            // Same size and representation metadata, but changed (then missing) digest.
+            fake->plans.append(test::biliJson(playUrl(differentBytes)));
+            fake->plans.append(test::biliJson(playUrl(kIdlessDash)));
+        }
         bilibili::StreamResolver resolver(
             catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
@@ -195,8 +215,10 @@ class BiliResolverTest : public QObject
         QVERIFY(fresh->bili == pinned->bili);
         QVERIFY(fresh->identity == pinned->identity);
 
-        // Neither a missing exact representation nor two exact matches may become a new load.
-        for (int expectedCompletions : {3, 4}) {
+        // Neither a missing exact representation, two exact matches nor changed digest may
+        // renew the pinned source.
+        const int completions = withDigest ? 6 : 4;
+        for (int expectedCompletions = 3; expectedCompletions <= completions; ++expectedCompletions) {
             QVERIFY(resolver.refresh(context, {{"1"}}, *pinned));
             QTRY_COMPARE(spy.count(), expectedCompletions);
             const auto result = qvariant_cast<StreamResult>(spy.last().at(2));
@@ -205,7 +227,7 @@ class BiliResolverTest : public QObject
             QCOMPARE(failure->error, PlaybackError::Unavailable);
         }
         QCOMPARE(catalog.nextId, quint64(1));
-        QCOMPARE(fake->requests.size(), 8);
+        QCOMPARE(fake->requests.size(), 4 + completions);
         for (qsizetype i = 5; i < fake->requests.size(); ++i) {
             const auto url = fake->requests.at(i).url();
             QCOMPARE(url.path(), QStringLiteral("/x/player/wbi/playurl"));
