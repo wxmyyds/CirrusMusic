@@ -767,7 +767,10 @@ void BackendPlayback::seekWhereKept(const QString& key, const QString& timeline,
     if (auto& dispatched = pending.dispatched; dispatched) {
         if (play.seekRevision > dispatched->seekRevision) {
             dispatched->seekRevision = play.seekRevision;
-            if (timeline == pending.timeline && play.positionMs == dispatched->targetMs) {
+            // The coordinator clamps a manual seek to the last millisecond of the media.
+            if (timeline == pending.timeline && play.durationMs &&
+                play.positionMs == std::min(dispatched->targetMs,
+                                            std::max<qint64>(0, *play.durationMs - 1))) {
                 m_pendingSeek.reset();
                 m_savedKey.clear(); // the confirmed position is due now
             }
@@ -1161,7 +1164,16 @@ void BackendPlayback::seek(qint64 positionMs)
         update();
         return;
     }
-    m_pendingSeek.reset();
+    if (m_pendingSeek) {
+        // A manual seek replaces the restore target, not the saved progress. The engine
+        // may still be at zero (or confirm the original seek) until the new seek lands.
+        const auto previous = *m_pendingSeek;
+        m_pendingSeek->dispatched =
+            PendingSeek::Dispatched{positionMs, m_session->playback().seekRevision};
+        if (!m_session->seek(positionMs)) // refusal emits no command
+            m_pendingSeek = previous;
+        return;
+    }
     m_session->seek(positionMs);
 }
 

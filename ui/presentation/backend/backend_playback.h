@@ -246,10 +246,10 @@ class BackendPlayback : public QObject, public PlaybackSource
         domain::LoadToken token;
         QString key;
         QString timeline;
-        qint64 songMs;
+        qint64 songMs; // saved position until either restore or a manual seek takes effect
         bool dispatchScheduled = false; // already queued or attempted on this load
         struct Dispatched {
-            qint64 targetMs; // on the loaded media's clock
+            qint64 targetMs; // requested on the loaded media's clock
             quint64 seekRevision; // last confirmation observed, not the position revision
         };
         std::optional<Dispatched> dispatched;

@@ -1410,6 +1410,12 @@ void BackendRuntimeTest::resumePositionRequiresTimeline_data()
         << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-queued");
     QTest::newRow("user-seek-supersedes-dispatched-restore")
         << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-sent");
+    QTest::newRow("close-after-manual-seek-replaces-queued-restore")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-queued-close");
+    QTest::newRow("close-after-manual-seek-replaces-dispatched-restore")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-sent-close");
+    QTest::newRow("rejected-manual-seek-keeps-queued-restore")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-rejected");
     QTest::newRow("selection-changes-before-dispatch")
         << bili << QString("456") << qint64(-1) << qint64(13000) << QString("new-page");
     QTest::newRow("same-song-load-replaced-before-dispatch")
@@ -1495,8 +1501,10 @@ void BackendRuntimeTest::resumePositionRequiresTimeline()
         QCOMPARE(savedPosition(), record);
     if (interrupt == "close-queued")
         facade.close();
-    if (interrupt == "user-queued")
+    if (interrupt.startsWith("user-queued"))
         playback.seek(4170);
+    if (interrupt == "user-rejected")
+        playback.seek(8LL * 24 * 60 * 60 * 1000); // exceeds the facade's seek limit
     if (interrupt == "new-page") {
         source.bili->cid = QStringLiteral("457");
         facade.deliverPlaybackSource(source); // replace the selection without a playback delivery
@@ -1512,21 +1520,33 @@ void BackendRuntimeTest::resumePositionRequiresTimeline()
         publish();
     }
     QCoreApplication::sendPostedEvents(&playback, QEvent::MetaCall);
-    if (interrupt == "close-queued" || interrupt == "close-sent") {
-        QCOMPARE(seeks(), interrupt == "close-sent" ? QList<qint64>{expected} : QList<qint64>{});
-        if (interrupt == "close-sent")
+    if (interrupt == "close-queued" || interrupt == "close-sent" ||
+        interrupt == "user-rejected") {
+        QCOMPARE(seeks(), interrupt == "close-queued" ? QList<qint64>{} : QList<qint64>{expected});
+        if (interrupt != "close-queued")
             facade.close();
         QTRY_COMPARE(stopped.size(), 1);
         QCOMPARE(savedPosition(), record);
         return;
     }
-    if (interrupt == "user-queued" || interrupt == "user-sent") {
-        if (interrupt == "user-sent") {
+    if (interrupt.startsWith("user-queued") || interrupt.startsWith("user-sent")) {
+        if (interrupt.startsWith("user-sent")) {
             QCOMPARE(seeks(), QList<qint64>{expected});
             playback.seek(4170);
             QCOMPARE(seeks(), (QList<qint64>{expected, 4170}));
+            ready.positionMs = expected;
+            ++ready.positionRevision;
+            ++ready.seekRevision;
+            publish(); // the superseded seek confirmed, but the manual seek has not
         } else {
             QCOMPARE(seeks(), QList<qint64>{4170});
+        }
+        QCOMPARE(savedPosition(), record);
+        if (interrupt.endsWith("-close")) {
+            facade.close();
+            QTRY_COMPARE(stopped.size(), 1);
+            QCOMPARE(savedPosition(), record);
+            return;
         }
         ready.positionMs = 4170;
         ++ready.positionRevision;
