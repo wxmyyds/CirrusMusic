@@ -20,7 +20,7 @@ packaging/
 
 Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging/linux/`；发行版打包入口放在各自子目录。跨平台依赖脚本和版本清单位于 `packaging/` 根目录；许可证原文位于 `third_party/licenses/`，截图位于 `resources/screenshots/`。Arch 始终使用标准 `.pkg.tar.zst` 后缀。
 
-跨平台发布脚本位于 [`packaging/release/`](release/)：`inventory.py` 核对所有平台产物和独立库源码归档，`publish.sh` 管理 GitHub 标签及草稿、校验并恢复发布资产，再调用 cpkg 发布两个 Arch 包。仅供 cpkg 使用的目录预检和 OCI 发布脚本位于 [`packaging/linux/arch/cpkg/`](linux/arch/cpkg/)。
+跨平台发布脚本位于 [`packaging/release/`](release/)：`inventory.py` 核对所有平台产物和独立库源码归档，`publish.sh` 管理 GitHub 标签及草稿、校验并恢复发布资产，再调用 cpkg 发布两个 Arch 包。仅供 cpkg 使用的发布器预检和 OCI 发布脚本位于 [`packaging/linux/arch/cpkg/`](linux/arch/cpkg/)。
 
 ## 工作流分工
 
@@ -123,15 +123,15 @@ macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译
 
 ## 发布与整体验证
 
-1. 先合入配套 `arch-cloud-pkgs` 更新（标准后缀、Cirrus 目录、双架构 OCI 读取和统一发布器），再发布 Cirrus。其 `main` 是正式 cpkg 发布器来源。
+1. 先合入配套 `arch-cloud-pkgs` 更新（标准后缀、双架构 OCI 读取和统一发布器）。其 `main` 是正式 cpkg 发布器来源；首次发布并确认 OCI 可匿名拉取后才收录 `cirrus`，无需预先添加安装目录条目。
 2. 在待发布源码中更新版本，并重写 `resources/CHANGELOG.md`，仅保留这个版本的非空发布说明，不保留 Unreleased 或旧版本章节，然后提交并推送；来源必须包含本套构建工作流和脚本。
 3. 在 Actions 运行 **Release**，填写源码 `ref`、匹配的 `tag` 和 `cpkg_ref`（默认 `main`）。`publish=false` 可选包仓库验证分支或提交；验证 job 只有读权限，不向 cpkg 脚本传入发布令牌。正式发布按 tag 串行；可复用的测试 CI 按发布运行隔离。
-4. `publish=true` 只使用包仓库 `refs/heads/main`。`check` 检查版本、Tag、发布说明、cpkg 发布器和 Cirrus 目录条目，并锁定源码和包仓库的完整 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
+4. `publish=true` 只使用包仓库 `refs/heads/main`。`check` 检查版本、Tag、发布说明和 cpkg 发布器，并锁定源码和包仓库的完整 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
 5. 只读验证 job 精确核对十组平台 artifact 和一个独立库源码 artifact，共十二个二进制包和一份库源码；不接受遗漏、额外文件、空文件或重名。生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`，再验证同一批 Arch 包的 OCI 元数据。
 6. 正式发布 job 重验文件 SHA-256。新标签用选定 SHA 显式创建、不覆盖；如果标签已存在，必须指向该 SHA。在创建草稿、发布 OCI 及公开 Release 的边界复查标签。标签 push 不自动触发 Release。
 7. 先把全部经验证文件上传到 GitHub Release 草稿，并核对 GitHub 返回的资产清单、上传状态、大小和 SHA-256；再从同一批文件发布 cpkg 双架构 OCI index，最后公开 GitHub 草稿。若 OCI 已发布而后续步骤失败，重跑发布 job 会从完整草稿恢复同一批字节，即使 Actions artifact 已过期；不会用重建的包覆盖草稿或 OCI 版本。若在上传草稿阶段中断，且草稿不完整，应核对并清理该未公开草稿后再重试；不要删除已经作为 cpkg 发布依据的完整草稿。
 
-GHCR 首次创建包默认是 Private。首次正式发行后，需要包所有者将 Cirrus 包可见性设为 Public；工作流验证匿名访问，不能匿名拉取时明确失败，不会把私有上传报告为可安装。调整可见性后可重跑失败的发布 job，继续使用原运行的同一批构建产物。详见 `linux/arch/cpkg/README.md`。
+GHCR 首次创建包默认是 Private。首次工作流上传 OCI 后，需要包所有者将 Cirrus 包可见性设为 Public；工作流验证匿名访问，不能匿名拉取时明确失败，不会把私有上传报告为可安装。调整可见性后可重跑失败的发布 job，继续使用原运行的同一批构建产物。详见 `linux/arch/cpkg/README.md`。
 
 `release-manifest` artifact 保存版本、源码提交、资产清单和校验值，保留 7 天。首次创建草稿时，发布 job 重新读取原平台包和独立库源码 artifact，并与这份只读清单比对；后续重跑使用完整草稿中的原文件。测试报告保留 3 天，平台包和独立库源码 artifact 保留 1 天；重跑只替换当前运行的同名产物。完整 Release 和独立平台构建均不运行产物清理脚本；维护者按需手动删除旧 Actions 产物，清理时保留仍在运行或需要重跑验证的产物。
 

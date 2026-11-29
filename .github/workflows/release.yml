@@ -76,14 +76,14 @@ jobs:
             echo "commit=$(git rev-parse HEAD)"
             echo "tag=$TAG"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out the cpkg catalog for preflight
+      - name: Check out the cpkg publisher for preflight
         uses: actions/checkout@v7
         with:
           repository: wxmyyds/arch-cloud-pkgs
           ref: ${{ inputs.publish && 'refs/heads/main' || inputs.cpkg_ref }}
           path: build/cpkg-repository
           persist-credentials: false
-      - name: Check catalog and lock publisher commit
+      - name: Check and lock the publisher commit
         id: cpkg
         run: |
           commit=$(bash packaging/linux/arch/cpkg/check-source.sh build/cpkg-repository)
