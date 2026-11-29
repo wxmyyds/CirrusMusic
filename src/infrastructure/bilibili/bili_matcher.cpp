@@ -120,7 +120,9 @@ std::optional<PageMatch> bestPage(const SongTargetInfo& song, const SearchItem& 
     if (song.durationMs > 0 && qint64(item.durationSec) * 1000 > song.durationMs * 2)
         return std::nullopt;
     const auto itemScore = score(song, item.title, item.author, item.durationSec);
+    const auto targetTitle = normalizeText(song.title);
     std::optional<PageMatch> best;
+    bool bestExact = false;
     for (const auto& page : video.pages) {
         if (page.cid <= 0 ||
             (song.durationMs > 0 && qint64(page.durationSec) * 1000 > song.durationMs * 2))
@@ -128,8 +130,12 @@ std::optional<PageMatch> bestPage(const SongTargetInfo& song, const SearchItem& 
         const auto pageScore =
             score(song, page.part + u' ' + video.title, video.ownerName, page.durationSec);
         const auto total = itemScore + pageScore;
-        if (!best || total > best->score)
+        const bool exact = !targetTitle.isEmpty() && normalizeText(page.part) == targetTitle;
+        // Compare page-specific evidence before the shared video title can break the tie.
+        if (!best || (exact != bestExact ? exact : total > best->score)) {
             best = PageMatch{page, total};
+            bestExact = exact;
+        }
     }
     return best;
 }

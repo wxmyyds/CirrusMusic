@@ -35,6 +35,20 @@ bool makePrivateDirectory(const QString& path)
            storage::isPrivateDirectory(path);
 }
 
+bool cleanLocation(const QString& location)
+{
+    return !location.isEmpty() && QDir::isAbsolutePath(location) &&
+           QDir::cleanPath(location) == location;
+}
+
+QString prepareCache(const QString& path)
+{
+    if (makePrivateDirectory(path))
+        return path;
+    log::warn(lcUiBackend, "cache.directory_disabled", {{"dir", log::path(path)}});
+    return {};
+}
+
 } // namespace
 
 std::optional<BackendHost::Paths> BackendHost::preparePaths(QString* error)
@@ -49,26 +63,26 @@ BackendHost::preparePaths(const QString& dataLocation, const QString& cacheLocat
 {
     if (error)
         error->clear();
-    for (const auto& location : {dataLocation, cacheLocation}) {
-        if (location.isEmpty() || !QDir::isAbsolutePath(location) ||
-            QDir::cleanPath(location) != location) {
-            if (error)
-                *error = location.isEmpty() ? QStringLiteral("<empty storage location>") : location;
-            return std::nullopt;
-        }
+    if (!cleanLocation(dataLocation)) {
+        if (error)
+            *error = dataLocation.isEmpty() ? QStringLiteral("<empty storage location>") : dataLocation;
+        return std::nullopt;
     }
     const QString data = dataLocation + u'/' + kDirectory;
-    const QString cacheBase = cacheLocation + u'/' + kDirectory;
-    const QString cache = cacheBase + QStringLiteral("/resources");
-    const QString audio = cacheBase + QStringLiteral("/audio");
-    for (const QString& path : {data, cache, audio}) {
-        if (!makePrivateDirectory(path)) {
-            if (error)
-                *error = path;
-            return std::nullopt;
-        }
+    if (!makePrivateDirectory(data)) {
+        if (error)
+            *error = data;
+        return std::nullopt;
     }
-    return Paths{data + QStringLiteral("/state.sqlite"), cache, kKeychainService, audio};
+    Paths paths{data + QStringLiteral("/state.sqlite"), {}, kKeychainService, {}};
+    if (!cleanLocation(cacheLocation)) {
+        log::warn(lcUiBackend, "cache.location_disabled", {{"dir", log::path(cacheLocation)}});
+        return paths;
+    }
+    const QString cacheBase = cacheLocation + u'/' + kDirectory;
+    paths.cache = prepareCache(cacheBase + QStringLiteral("/resources"));
+    paths.audioCache = prepareCache(cacheBase + QStringLiteral("/audio"));
+    return paths;
 }
 
 BackendHost::BackendHost(const Paths& paths, QObject* parent)
@@ -78,6 +92,7 @@ BackendHost::BackendHost(const Paths& paths, QObject* parent)
                            .persistListeningState = true,
                            .resourceCacheRoot = paths.cache,
                            .audioCacheRoot = paths.audioCache,
+                           .provideUncachedResources = true,
                        }))
 {
     auto& facade = m_runtime->facade();

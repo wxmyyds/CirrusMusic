@@ -57,6 +57,7 @@ class TogetherSession : public QObject
         int replaceMs = 300;  // local queue edits likewise
         int leaveMs = 3000;   // leave() waits this long for end/v2
         int correctMs = 1500; // a position this far from the room's is corrected
+        int initialMs = 75000; // bound creation while waiting for the reloaded song
     };
     struct Invite {
         domain::TogetherRoomId room;
@@ -129,12 +130,23 @@ class TogetherSession : public QObject
         bool playing = false;
     };
 
+    struct InitialPlay {
+        struct Restore {
+            qint64 targetMs;
+            bool submitted = false;
+        };
+        domain::LoadToken load;
+        bool queueAcknowledged = false;
+        std::optional<Restore> restore;
+    };
+
     quint64 send(domain::TogetherAction action, Handler then);
     void completed(quint64 id, domain::SessionToken context, const domain::TogetherResult& r);
     void sessionChanged(const domain::SessionSnapshot& snapshot);
     void begin();
     void createRoom();
     void replaceInitial();
+    void advanceInitialPlay();
     void joined(const domain::TogetherResult& r);
     void readRoom();
     void activate();
@@ -153,12 +165,13 @@ class TogetherSession : public QObject
     bool rebuild(const QList<domain::SongId>& order, domain::TogetherPlayMode mode,
                  const domain::TogetherReportedPlay* play);
 
+    void playbackRequested(const PlaybackCommand& command);
     void playbackChanged(const domain::PlaybackSnapshot& s);
     void queueChanged();
     void sendLocalPlay();
     void sendReplace();
-    void sendPlay(domain::TogetherPlay p);
-    void seekPending();
+    bool sendPlay(domain::TogetherPlay p);
+    bool seekPending();
 
     [[nodiscard]] QList<domain::SongId> localOrder() const;
     [[nodiscard]] domain::TogetherList localList() const;
@@ -179,6 +192,7 @@ class TogetherSession : public QObject
 
     State m_state = State::Idle;
     bool m_joining = false, m_resuming = false;
+    bool m_roomMayNeedEnd = false; // an invite alone does not establish membership
     quint64 m_generation = 0;
     domain::SessionToken m_context;
     QString m_me, m_creator, m_inviter, m_hint;
@@ -201,9 +215,11 @@ class TogetherSession : public QObject
     bool m_rebuilding = false;
     std::optional<Expect> m_expect;
     std::optional<PendingSeek> m_seek;
+    std::optional<InitialPlay> m_initialPlay;
     domain::PlaybackSnapshot m_local;
     std::optional<domain::TogetherPlay> m_out, m_afterReplace;
-    QTimer m_pollTimer, m_statusTimer, m_beatTimer, m_reportTimer, m_replaceTimer, m_leaveTimer;
+    QTimer m_pollTimer, m_statusTimer, m_beatTimer, m_reportTimer, m_replaceTimer, m_initialTimer,
+        m_leaveTimer;
 };
 CIRRUS_LOG_ENUM(TogetherSession::State, Idle, Starting, Active, Leaving)
 CIRRUS_LOG_ENUM(TogetherSession::Reason, Left, RoomEnded, SignedOut, ConnectionLost, NotJoinable,

@@ -3,6 +3,7 @@
 #include "backend_host.h"
 #include "infrastructure/cache/resource_cache_codec.h"
 #include "infrastructure/cache/resource_cache_store.h"
+#include "infrastructure/cache/resource_cache_worker.h"
 #include "infrastructure/media/audio_store.h"
 #include "infrastructure/storage/private_files.h"
 
@@ -120,16 +121,45 @@ class RuntimeCacheTest : public QObject
         QCOMPARE(read->readAll(), QByteArray("kept"));
     }
 
-    void rejectsMissingRelativeAndUncleanLocations()
+    void onlyInvalidDataLocationPreventsStartup()
     {
         for (const auto& invalid : {QString(), QStringLiteral("relative/cache"),
                                     m_dir->path() + QStringLiteral("/../cache")}) {
             QString error;
             QVERIFY(!BackendHost::preparePaths(invalid, m_cacheLocation, &error));
             QVERIFY(!error.isEmpty());
-            QVERIFY(!BackendHost::preparePaths(m_dataLocation, invalid, &error));
-            QVERIFY(!error.isEmpty());
+            const auto paths = BackendHost::preparePaths(m_dataLocation, invalid, &error);
+            QVERIFY(paths);
+            QVERIFY(error.isEmpty());
+            QCOMPARE(paths->database, m_paths.database);
+            QVERIFY(paths->cache.isEmpty());
+            QVERIFY(paths->audioCache.isEmpty());
         }
+    }
+
+    void disabledResourceDiskReportsMissAndRefusesPersistence()
+    {
+        storage::DatabaseWorker database(m_paths.database, {});
+        const SessionSnapshot context{{QUuid::createUuid(), 1}, SessionPhase::Authenticated,
+                                      QStringLiteral("42")};
+        ResourceCacheWorker worker(database, {}, [&] { return context; });
+        QSignalSpy completed(&worker, &ResourceCacheWorker::completed);
+        auto read = job(CacheOperation::Read, CacheKind::Song);
+        read.source = context;
+        worker.submit(read);
+        QCOMPARE(completed.size(), 1);
+        auto result = qvariant_cast<CacheResult>(completed.takeFirst().first());
+        QCOMPARE(result.status, CacheStatus::Miss);
+        QCOMPARE(result.error, CacheError::None);
+        QVERIFY(!result.persisted);
+        auto usage = job(CacheOperation::Usage, CacheKind::Song);
+        usage.source = context;
+        worker.submit(usage);
+        QCOMPARE(completed.size(), 1);
+        result = qvariant_cast<CacheResult>(completed.takeFirst().first());
+        QCOMPARE(result.error, CacheError::Disabled);
+        QVERIFY(worker.idle());
+        QVERIFY(!QFileInfo::exists(m_paths.cache + QStringLiteral("/resource-cache.sqlite")));
     }
 
     void rejectsUnsafeExistingCacheDirectory()
@@ -158,8 +188,12 @@ class RuntimeCacheTest : public QObject
 #endif
         QVERIFY(!storage::isPrivateDirectory(m_paths.cache));
         QString error;
-        QVERIFY(!BackendHost::preparePaths(m_dataLocation, m_cacheLocation, &error));
-        QCOMPARE(error, m_paths.cache);
+        const auto paths = BackendHost::preparePaths(m_dataLocation, m_cacheLocation, &error);
+        QVERIFY(paths);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(paths->database, m_paths.database);
+        QVERIFY(paths->cache.isEmpty());
+        QCOMPARE(paths->audioCache, m_paths.audioCache);
         QVERIFY(!storage::isPrivateDirectory(m_paths.cache)); // not silently repaired
     }
 
@@ -183,9 +217,13 @@ class RuntimeCacheTest : public QObject
         QVERIFY(QFile::link(target, m_paths.cache));
 #endif
         QString error;
-        QVERIFY(!BackendHost::preparePaths(m_dataLocation, m_cacheLocation, &error));
-        QCOMPARE(error, m_paths.cache);
+        const auto paths = BackendHost::preparePaths(m_dataLocation, m_cacheLocation, &error);
+        QVERIFY(paths);
+        QVERIFY(error.isEmpty());
+        QVERIFY(paths->cache.isEmpty());
+        QCOMPARE(paths->audioCache, m_paths.audioCache);
         QVERIFY(storage::isPrivateDirectory(target));
+        QVERIFY(QDir(target).isEmpty());
     }
 
     void resourcesSurviveRestartAndStayAccountScoped()

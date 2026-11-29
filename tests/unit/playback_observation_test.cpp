@@ -267,7 +267,7 @@ class PlaybackObservationTest final : public QObject
         QCOMPARE(h.owner.playback().token, token);
         QVERIFY(!h.owner.lyrics());
         QCOMPARE(h.owner.cursors(), LyricCursors{});
-        QCOMPARE(h.owner.lyricOffsetMs(), qint64(100));
+        QCOMPARE(h.owner.lyricOffsetMs(), qint64(0));
         QVERIFY(!h.publisher.document(old.binding, old.lyricsRevision));
         QVERIFY(!h.publisher.snapshot().cursors);
         QVERIFY(h.vocals.last().vocals.isEmpty());
@@ -292,7 +292,7 @@ class PlaybackObservationTest final : public QObject
         QCOMPARE(canceled.size(), 1);
         QCOMPARE(canceled.first().first().toULongLong(), firstPageRequest.id);
         QCOMPARE(h.owner.playback().token, token);
-        QCOMPARE(h.owner.lyricOffsetMs(), qint64(100));
+        QCOMPARE(h.owner.lyricOffsetMs(), qint64(0));
         h.selectSource();
         QCOMPARE(h.reads.size(), 3);
         const auto activeRequest = h.reads.last();
@@ -303,6 +303,7 @@ class PlaybackObservationTest final : public QObject
         QCOMPARE(active->source.token, first->source.token);
         QCOMPARE(active->source.token, token);
         auto subtitle = lyric("1");
+        subtitle.biliSubtitle = BiliSubtitleId{"BV2testpage", "789"};
         subtitle.original.standard.providerOffsetMs = 100;
         subtitle.original.standard.lines = {{1000, 2000, "Active Bili page", {}}};
         subtitle.original.enhanced = {};
@@ -314,7 +315,7 @@ class PlaybackObservationTest final : public QObject
         const auto current = h.publisher.snapshot();
         QCOMPARE(current.binding, old.binding);
         QVERIFY(current.lyricsRevision > old.lyricsRevision);
-        QVERIFY(current.cursors->original.standard.lines.isEmpty());
+        QCOMPARE(current.cursors->original.standard.lines, QList<qsizetype>{0});
         h.selectSource();
         QCOMPARE(h.reads.size(), 3); // completed identical selection is also a no-op
         QCOMPARE(h.publisher.snapshot().lyricsRevision, current.lyricsRevision);
@@ -392,7 +393,7 @@ class PlaybackObservationTest final : public QObject
         h.facade.deliverMusic({old.id, old.generation, old.context, lyric("1")});
         QTRY_COMPARE(h.publisher.snapshot().lyricsState, LyricsState::Loading);
         QVERIFY(!h.publisher.snapshot().cursors);
-        QCOMPARE(h.publisher.snapshot().userOffsetMs, qint64(250));
+        QCOMPARE(h.publisher.snapshot().userOffsetMs, qint64(0));
         h.selectSource();
         QCOMPARE(h.reads.size(), 2);
         h.facade.deliverMusic({fresh.id, fresh.generation, fresh.context, lyric("1")});

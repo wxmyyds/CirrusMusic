@@ -81,7 +81,7 @@ Item {
                 Text {
                     id: sourceText
                     anchors.centerIn: parent
-                    text: App.player.provider === Playback.Bilibili ? "Bilibili" : qsTr("网易云")
+                    text: swap.provider === Playback.Bilibili ? "Bilibili" : qsTr("网易云")
                     color: "white"
                     font: Theme.type.labelLarge.font
                 }

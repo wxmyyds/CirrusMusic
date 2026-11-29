@@ -8,19 +8,19 @@ dist=$(cd "${2:?missing release asset directory}" && pwd)
 publish=${3:?missing publish flag}
 [[ $publish == true || $publish == false ]]
 publisher="$repository/.github/scripts/publish-oci-package.sh"
-[[ -f $publisher && -f $repository/cpkg/packages.json ]]
+bash "$root/packaging/linux/arch/cpkg/check-source.sh" "$repository" >/dev/null
+if [[ $publish == false ]]; then
+    unset GITHUB_TOKEN GH_TOKEN
+fi
 
 # Bind both package copies to the same release inventory checked by Release.
-python3 - "$dist" "$root" "$repository" <<'PY'
+python3 - "$dist" "$root" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
-assets, source, repository = map(pathlib.Path, sys.argv[1:])
+assets, source = map(pathlib.Path, sys.argv[1:])
 manifest = json.loads((assets / 'BUILD-METADATA.json').read_text())
 commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
 if manifest['schema'] != 1 or manifest['commit'] != commit:
     raise SystemExit('cpkg source commit does not match the release inventory')
-catalog = json.loads((repository / 'cpkg/packages.json').read_text())
-if not any(p['name'] == 'cirrus' for p in catalog['packages']):
-    raise SystemExit('Selected arch-cloud-pkgs source has no Cirrus catalog entry')
 for architecture in ['x86_64', 'aarch64']:
     name = f"cirrus-{manifest['version']}-1-{architecture}.pkg.tar.zst"
     package = assets / name

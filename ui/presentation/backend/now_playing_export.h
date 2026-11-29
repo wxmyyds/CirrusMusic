@@ -17,7 +17,6 @@ namespace cirrus::ui
 {
 
 class AppSettings;
-class CurrentLyrics;
 class Player;
 
 // Lets other programs of this user read what is playing and its lyrics (the read-only local
@@ -35,8 +34,8 @@ class NowPlayingExport : public QObject
     // Whether this system has the interface (Linux).
     [[nodiscard]] static bool available();
 
-    // Follows the setting, the current song and its lyric offset.
-    void follow(AppSettings* settings, Player* player, CurrentLyrics* lyrics);
+    // Follows the setting and the current song. Lyric timing comes from ListeningSession.
+    void follow(AppSettings* settings, Player* player);
     void setEnabled(bool enabled);
     // Stops it; `done` runs once its socket and files are gone (at most about 2 s).
     void close(std::function<void()> done);
@@ -58,7 +57,6 @@ class NowPlayingExport : public QObject
     runtime::BackendRuntime& m_runtime;
     std::unique_ptr<Service> m_service;
     std::optional<Song> m_song;
-    qint64 m_offsetMs = 0;
     bool m_closed = false;
 };
 

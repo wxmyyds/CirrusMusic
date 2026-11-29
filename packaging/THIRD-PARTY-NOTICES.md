@@ -33,7 +33,7 @@ Which libraries a package carries:
   zstd and libsecret packages, including native QML and Qt plugin runtime dependencies.
   ICU comes through the distribution's Qt dependencies; Cirrus does not bundle it or
   specify an ICU version. Debian uses an application-only Qt 6.8 compatibility patch.
-  Fedora additionally carries `libcirrus_eac3.so.1`: a private, symbol-isolated EAC3
+  Fedora additionally carries `libcirrus_eac3.so.2`: a private, symbol-isolated EAC3
   decoder selected by a Fedora-only Cirrus build patch. Other audio continues to use
   the official system libraries.
 - **Windows installer and zip, macOS dmg** carry Qt, both FFmpeg builds and

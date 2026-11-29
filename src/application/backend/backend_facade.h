@@ -274,7 +274,9 @@ class BackendFacade final : public QObject
     void cancelComment(quint64 id);
     [[nodiscard]] quint64 requestTogether(domain::TogetherRequest request);
     void cancelTogether(quint64 id);
-    void setAllowBiliSource(bool enabled) { m_allowBiliSource = enabled; }
+    void setAllowBiliSource(bool enabled);
+    void retirePreload(); // keep accepting an advance already committed by the worker
+    [[nodiscard]] bool retiringPreload() const { return m_retiringPreloadCommand != 0; }
     [[nodiscard]] bool allowBiliSource() const { return m_allowBiliSource; }
     [[nodiscard]] domain::PlaybackSnapshot playback() const { return m_playback; }
     [[nodiscard]] quint64 playSong(domain::SongId song,
@@ -347,6 +349,7 @@ class BackendFacade final : public QObject
                            cirrus::domain::TogetherResult result);
     void playbackChanged(cirrus::domain::PlaybackSnapshot snapshot);
     void playbackSourceSelected(cirrus::domain::PlaybackSourceSelection selection);
+    void preloadRetired(quint64 generation);
 
     // Composition wiring only; emitted on this object's thread.
     void startRequested();
@@ -383,14 +386,16 @@ class BackendFacade final : public QObject
     quint64 submitMusic(MusicQuery query);
     void publishMusic(const MusicCommand& command, MusicResult result,
                       domain::CacheRetention retention = {});
-    quint64 submitPlayback(PlaybackCommand command);
+    quint64 submitPlayback(PlaybackCommand command, bool retire = false);
     void invalidatePlayback();
     QHash<quint64, domain::PlaybackSourceSelection> m_playbackSources;
     domain::SongId m_preloadSong;
     bool m_allowBiliSource = false;
+    bool m_preloadAllowsBili = false;
     domain::PlaybackSnapshot m_playback;
     quint64 m_playbackGeneration = 0;
     quint64 m_preloadGeneration = 0; // the preloaded song's, adopted when it starts
+    quint64 m_retiringPreloadCommand = 0, m_retiringPreloadGeneration = 0;
     void invalidateMusic(MusicError error);
     void cancelMusicWith(quint64 id, MusicError error);
     BackendState m_state = BackendState::Dormant;

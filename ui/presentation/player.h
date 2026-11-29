@@ -26,6 +26,7 @@ class Player : public QObject
     QML_UNCREATABLE("Use App.player")
     Q_PROPERTY(cirrus::ui::SongItem current READ current NOTIFY currentChanged)
     Q_PROPERTY(int biliStatus READ biliStatus NOTIFY biliAccountChanged)
+    Q_PROPERTY(bool biliSignedIn READ biliSignedIn NOTIFY biliAccountChanged)
     Q_PROPERTY(QString biliAccountName READ biliAccountName NOTIFY biliAccountChanged)
     Q_PROPERTY(quint64 generation READ generation NOTIFY changed)
     Q_PROPERTY(int provider READ provider NOTIFY changed)
@@ -78,6 +79,7 @@ class Player : public QObject
     [[nodiscard]] int provider() const { return m_snapshot.provider; }
     [[nodiscard]] quint64 generation() const { return m_snapshot.generation; }
     [[nodiscard]] int biliStatus() const;
+    [[nodiscard]] bool biliSignedIn() const;
     [[nodiscard]] QString biliAccountName() const;
     Q_INVOKABLE void saveBiliCookie(const QString& cookie);
     Q_INVOKABLE void clearBiliCookie();

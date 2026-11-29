@@ -15,6 +15,8 @@ class StreamResolver final : public application::IStreamResolver
     explicit StreamResolver(SessionApiClient& client, QObject* parent = nullptr);
     ~StreamResolver() override;
     quint64 resolve(domain::SessionToken context, domain::StreamQuery query) override;
+    quint64 refresh(domain::SessionToken context, domain::StreamQuery query,
+                    const domain::MediaSource& pinned) override;
     void cancel(quint64 id) override;
 
   private:

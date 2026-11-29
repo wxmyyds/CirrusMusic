@@ -10,6 +10,7 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 #include <algorithm>
+#include <cerrno>
 #include <mutex>
 
 namespace cirrus::media
@@ -59,8 +60,10 @@ AudioDecoder::~AudioDecoder()
     }
 }
 
-void AudioDecoder::failWith(PlaybackError error)
+void AudioDecoder::failWith(PlaybackError error, int avError)
 {
+    if (!m_error && !m_interrupted && avError == AVERROR_INVALIDDATA)
+        m_stream->invalidateDecodedBytes();
     if (!m_error)
         m_error = error;
     m_done = true;
@@ -142,13 +145,15 @@ bool AudioDecoder::open(std::shared_ptr<ByteSource> stream, const QString& forma
                                     this};
     m_format->codec_whitelist = av_strdup(rule->codecs);
     m_format->format_whitelist = av_strdup(rule->demuxer);
-    if (avformat_open_input(&m_format, nullptr, input, nullptr) < 0) {
+    const int opened = avformat_open_input(&m_format, nullptr, input, nullptr);
+    if (opened < 0) {
         // avformat_open_input frees the context on failure.
-        failWith(PlaybackError::UnsupportedFormat);
+        failWith(PlaybackError::UnsupportedFormat, opened);
         return false;
     }
-    if (avformat_find_stream_info(m_format, nullptr) < 0) {
-        failWith(PlaybackError::Decode);
+    const int inspected = avformat_find_stream_info(m_format, nullptr);
+    if (inspected < 0) {
+        failWith(PlaybackError::Decode, inspected);
         return false;
     }
     m_streamIndex = av_find_best_stream(m_format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
@@ -163,11 +168,13 @@ bool AudioDecoder::open(std::shared_ptr<ByteSource> stream, const QString& forma
     const AVStream* audio = m_format->streams[m_streamIndex];
     const AVCodec* codec = avcodec_find_decoder(expected);
     m_codec = codec ? avcodec_alloc_context3(codec) : nullptr;
-    if (!m_codec || avcodec_parameters_to_context(m_codec, audio->codecpar) < 0 ||
-        avcodec_open2(m_codec, codec, nullptr) < 0 || m_codec->sample_rate <= 0 ||
+    const int parameters = m_codec ? avcodec_parameters_to_context(m_codec, audio->codecpar)
+                                   : AVERROR(ENOMEM);
+    const int codecOpened = parameters < 0 ? parameters : avcodec_open2(m_codec, codec, nullptr);
+    if (codecOpened < 0 || m_codec->sample_rate <= 0 ||
         m_codec->sample_rate > 768000 || m_codec->ch_layout.nb_channels <= 0 ||
         m_codec->ch_layout.nb_channels > 8) {
-        failWith(PlaybackError::Decode);
+        failWith(PlaybackError::Decode, codecOpened);
         return false;
     }
     m_rate = m_codec->sample_rate;
@@ -243,7 +250,7 @@ bool AudioDecoder::decodeSome()
             return false;
         }
         if (got != AVERROR(EAGAIN)) {
-            failWith(PlaybackError::Decode);
+            failWith(PlaybackError::Decode, got);
             return false;
         }
         if (m_inputDone) {
@@ -253,6 +260,8 @@ bool AudioDecoder::decodeSome()
         const int read = av_read_frame(m_format, m_packet);
         if (m_error || m_interrupted)
             return false; // the stream failed or was interrupted under the demuxer
+        if (read == AVERROR_INVALIDDATA)
+            m_stream->invalidateDecodedBytes();
         if (read < 0) {
             m_inputDone = true;
             avcodec_send_packet(m_codec, nullptr); // drain

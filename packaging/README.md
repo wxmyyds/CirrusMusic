@@ -13,11 +13,14 @@ packaging/
 │   │   └── patches/
 │   └── fedora/
 │       └── patches/
-├── windows/
-└── macos/
+├── macos/
+├── release/
+└── windows/
 ```
 
 Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging/linux/`；发行版打包入口放在各自子目录。跨平台依赖脚本和版本清单位于 `packaging/` 根目录；许可证原文位于 `third_party/licenses/`，截图位于 `resources/screenshots/`。Arch 始终使用标准 `.pkg.tar.zst` 后缀。
+
+跨平台发布脚本位于 [`packaging/release/`](release/)：`inventory.py` 核对所有平台产物和独立库源码归档，`publish.sh` 管理 GitHub 标签及草稿、校验并恢复发布资产，再调用 cpkg 发布两个 Arch 包。仅供 cpkg 使用的发布器预检和 OCI 发布脚本位于 [`packaging/linux/arch/cpkg/`](linux/arch/cpkg/)。
 
 ## 工作流分工
 
@@ -79,7 +82,7 @@ Arch ARM 镜像不是 Arch Linux ARM 官方发布镜像。当前固定 `base-dev
 
 依赖安装统一由 `packaging/linux/install-build-deps.sh` 按发行版和用途执行。生产构建使用默认 `purpose: build`；CI 明确指定 `purpose: tests`，在同一次包管理事务中安装开发依赖和测试服务，避免 Fedora 先自动选择冲突的 Pulse 服务 provider。容器启动时设置 `no_new_privs`，使 pacman 能在没有 `CAP_SYS_ADMIN` 的容器中应用 Landlock。每个构建 job 检查 `/etc/os-release` 与 `uname -m`，安装依赖后以无特权的 `cirrus-builder` 用户构建。
 
-- **Arch**：对检出提交做 `git archive`，以 SHA-256 验证源码，渲染 `packaging/linux/arch/PKGBUILD.in` 后调用 `makepkg`。装到 `/usr`，不打包系统 Qt/FFmpeg。配方同时支持 `x86_64`、`aarch64`，检查包版本、实际架构、桌面资源和许可证。关闭 LTO 和额外 debug 包；依赖 Arch 滚动仓库，Qt 私有接口升级后需要重新构建。
+- **Arch**：对检出提交做 `git archive`，以 SHA-256 验证源码，渲染 `packaging/linux/arch/PKGBUILD.in` 后调用 `makepkg`。装到 `/usr`，不打包系统 Qt/FFmpeg。配方同时支持 `x86_64`、`aarch64`，只生成一个包（不生成 debug 包），并关闭 LTO。记录主程序实际导入的四个 FFmpeg SONAME，使用两个 Arch 仓库均提供的 `lib*.so=SONAME版本-64` 依赖；对使用 Qt 私有符号的库按实际仓库包所有者锁定 epoch/pkgver，不锁发行版打包修订号 pkgrel。构建检查从最终包抽取 ELF 和 `.PKGINFO` 复核这些约束，并检查架构、桌面资源及许可证。Qt 私有 ABI 更新或 FFmpeg SONAME 变动时，需先取得用新依赖构建的 Cirrus 包，不应绕过 pacman 的依赖检查。
 - **Debian**：装到 `/opt/cirrus`，Qt、QtKeychain、FFmpeg 使用官方系统库；桌面集成和文档放到 `/usr/share`，`/usr/bin/cirrus` 链接到主程序。仅在独立应用构建工作树应用 `packaging/linux/debian/patches/0001-cirrus-debian-qt68.patch`：以现有 `mkdir(0700)` 安全原语按序创建缺失父目录，用旧版行过滤通知、字节/帧换算、列表输入兼容组件及独立音频事件线程的 `QIODevice` 推送接口适配 Qt 6.8。音频只在后端可写容量内生成 PCM，至多保存一个固定输出块的短写余量并计入延迟，关闭使用 `reset()` 避免暂停流 drain 阻塞；列表保留鼠标不拖动、触摸和滚轮可滚动的策略。主线最低 Qt 要求与其他平台实现不变；当 Debian 系统 Qt 达到这些 API 所需的 6.11 时，构建明确失败并要求移除补丁及接入，不静默切换路径。CI 对两个原生架构运行补丁后的完整测试、QML lint、音频短写/独立消费、私有虚拟 PulseAudio 暂停/关闭/重开及离屏列表输入测试。虚拟音频服务仅为测试构建依赖，不加入应用运行依赖。`dpkg-shlibdeps` 生成共享库和必要 Qt 私有 ABI 依赖；目标为 Debian 13。
 - **Fedora**：同一应用安装布局，使用 Fedora 官方 `ffmpeg-free` 开发库，不启用 RPM Fusion。仅在 Fedora 构建的独立工作树中应用 `packaging/linux/fedora/patches/0001-cirrus-fedora-eac3-backend.patch`，为 Cirrus 接入内置 E-AC-3 解码库；FFmpeg 上游源码不打补丁，非 Fedora 构建不应用这份补丁。由 `rpmbuild` 生成 RPM；保留系统库的自动 ABI 依赖，排除随包私有 SONAME 依赖，并禁止把私有库发布为全局 Provides。
 
@@ -87,11 +90,11 @@ Arch ARM 镜像不是 Arch Linux ARM 官方发布镜像。当前固定 `base-dev
 
 Linux AudioEngine 集成测试与 Debian 音频后端回归共用一个私有 PulseAudio/null-sink 夹具，在无物理声卡的容器中执行播放、seek、暂停、衔接和停止用例。音频服务、会话 D-Bus 与运行目录均由测试进程独占，显式选择 PulseAudio 后端并验证唯一的虚拟输出；依赖或设备缺失直接失败。测试所需的 PulseAudio、会话 D-Bus 及 QML/离屏模块由 CI 步骤显式准备；生产构建不再显式安装这些测试服务，应用运行依赖也不增加测试服务。
 
-公共播放代码、B 站 Dolby 请求与原有格式策略保持不变。Fedora 补丁按实际 codec ID 将 E-AC-3 交给 `libcirrus_eac3.so.1`，其余编码仍走原有系统 FFmpeg 路径，不进行失败重试或音源切换。该私有库由未修改的 FFmpeg 9.0.2 静态对象组成，配置仅启用 E-AC-3 及其上游强制的 AC-3/解析器依赖；应用入口只接受 E-AC-3，不把 AC-3 转给它。库以隐藏符号、版本脚本及本地绑定隔离内部 FFmpeg，边界仅传原始 packet 字节、时间戳及立体声 PCM，不交换 FFmpeg 对象。CI 的两个 Fedora 原生测试 job 均运行应用补丁后的音频测试，正向验证 E-AC-3、seek/reset 和实际后端选择，同时核验普通 AAC/FLAC 仍走系统库。
+公共播放代码、B 站 Dolby 请求与原有格式策略保持不变。Fedora 补丁按实际 codec ID 将 E-AC-3 交给 `libcirrus_eac3.so.2`，其余编码仍走原有系统 FFmpeg 路径，不进行失败重试或音源切换。该私有库由未修改的 FFmpeg 9.0.2 静态对象组成，配置仅启用 E-AC-3 及其上游强制的 AC-3/解析器依赖；应用入口只接受 E-AC-3，不把 AC-3 转给它。库以隐藏符号、版本脚本及本地绑定隔离内部 FFmpeg，边界仅传原始 packet 字节、时间戳、丢弃标志、采样裁切字段及立体声 PCM，不交换 FFmpeg 对象。Fedora 补丁中的测试对同一输入逐样本核对首尾裁切、裁切后时间戳、丢弃帧及下一帧结果；两个原生测试 job 和打包均运行该测试，并保留 E-AC-3 seek/reset 及 AAC/FLAC 系统库路由检查。
 
 Debian/Fedora 不再下载或部署 Qt SDK、自编 QtKeychain、ICU、QML 模块及 Qt 插件。依赖准备核对系统 Qt/QtKeychain 的真实文件和发行版包所有权；打包检查包内没有这些共享库、插件/QML 目录、`qt.conf` 或独立 FFmpeg DSO。QML 导入由系统 `qmlimportscanner` 扫描；scanner 与 `qtpaths` 均使用本次 CMake 选中的 Qt 工具目标绝对路径，不依赖发行版的 PATH 别名，并按 Qt 自身 `qmldir` 的可选声明处理平台样式；源码显式导入和模块必需导入缺失仍会失败。OpenSSL TLS、SQLite、WebP/SVG、XCB/Wayland 和多媒体插件按文件所有权转换为原生运行包依赖，补足共享库扫描看不到的动态加载。CI 的六个 Linux 原生 job 将绑定完整源码提交的系统 Qt 版本、扫描器路径、QML/插件文件与原生包所有权证据合并到各自的 `test-results-Linux-*` 测试报告中，保留 3 天，不另建审计 artifact。生产构建复用同一依赖解析器生成 DEB/RPM 所需包名，不生成审计 JSON 或上传测试报告。ICU 由系统 Qt 依赖管理，Cirrus 不手写 ICU 版本；保留原生工具生成的必要 ABI 约束。四个 FFmpeg ELF 导入必须解析到系统库且进入 DEB/RPM 元数据。Fedora 仍单独检查唯一私有 E-AC-3 库的 C ABI、FFmpeg 符号隔离、独立性及 TEXTREL。保留全部 ELF 架构、缺库、构建目录泄漏、桌面文件与 AppStream 校验，只 strip 尚未去符号的文件。
 
-Arch 只保留 `packaging/linux/arch/` 的当前源码构建链路，旧上游 AUR 配方已移除。`packaging/linux/arch/cpkg/` 负责将同一份二进制产物接入 `arch-cloud-pkgs` 的统一 OCI 发布器，不在包仓库重新构建 Cirrus。
+Arch 只保留 `packaging/linux/arch/` 的当前源码构建链路，旧上游 AUR 配方已移除。`packaging/linux/arch/cpkg/` 负责将同一份二进制产物接入 `arch-cloud-pkgs` 的统一 OCI 发布器，不在包仓库重新构建 Cirrus。应用内检查更新时，按安装包类型和应用构建架构匹配 GitHub Release 中实际存在的资产。Arch 的 cpkg 安装通过 `cpkg -Syu` 更新，手动安装的包用 `pacman -U` 更新；Debian/Fedora 用对应的包管理器安装下载的 DEB/RPM。
 
 ## 共享依赖与缓存
 
@@ -120,16 +123,16 @@ macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译
 
 ## 发布与整体验证
 
-1. 先合入配套 `arch-cloud-pkgs` 更新（标准后缀、Cirrus 目录、双架构 OCI 读取和统一发布器），再发布 Cirrus。其 `main` 是正式 cpkg 发布器来源。
+1. 先合入配套 `arch-cloud-pkgs` 更新（标准后缀、双架构 OCI 读取和统一发布器）。其 `main` 是正式 cpkg 发布器来源；首次发布并确认 OCI 可匿名拉取后才收录 `cirrus`，无需预先添加安装目录条目。
 2. 在待发布源码中更新版本，并重写 `resources/CHANGELOG.md`，仅保留这个版本的非空发布说明，不保留 Unreleased 或旧版本章节，然后提交并推送；来源必须包含本套构建工作流和脚本。
-3. 在 Actions 运行 **Release**，填写来源 `ref`、匹配的 `tag` 和 `cpkg_ref`（默认 `main`）。`publish=false` 可用包仓库验证分支/提交，验证同一批真实包及 OCI 元数据，不写入 GHCR 或 GitHub Release。验证运行按工作流提交隔离；正式发布始终按 tag 串行。
-4. `publish=true` 仅接受 `cpkg_ref=main`。`check` 检查发布版本、Tag，以及 `resources/CHANGELOG.md` 只有当前版本且说明非空后，CI 按锁定的完整源码 SHA 运行三平台测试；只有 CI 全部通过，才并行启动六个 Linux、两个 Windows、两个 macOS 构建目标。最终发布 job 等待三个平台全部构建成功；任一检查、测试或构建失败，发布 job 不运行。
-5. 发布 job 精确核对十组平台 artifact 和一个独立库源码 artifact，共十二个二进制包和一份库源码，不接受遗漏、额外文件、空文件或重名；生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`。
-6. 同一批 Arch 包由 `packaging/linux/arch/cpkg/publish.sh` 交给包仓库的统一发布器，形成 `ghcr.io/wxmyyds/cirrus` 双架构 OCI index；cpkg 按本机架构取包。
-7. 若目标标签已经存在，必须仍指向选定的源码提交；正式发布包前保留一次指向校验，避免构建期间的 Tag 变化影响发布。所有资产先上传到草稿，完整上传成功后才正式发布；新标签指向锁定的源码提交。标签 push 不再自动触发 Release。
+3. 在 Actions 运行 **Release**，填写源码 `ref`、匹配的 `tag` 和 `cpkg_ref`（默认 `main`）。`publish=false` 可选包仓库验证分支或提交；验证 job 只有读权限，不向 cpkg 脚本传入发布令牌。正式发布按 tag 串行；可复用的测试 CI 按发布运行隔离。
+4. `publish=true` 只使用包仓库 `refs/heads/main`。`check` 检查版本、Tag、发布说明和 cpkg 发布器，并锁定源码和包仓库的完整 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
+5. 只读验证 job 精确核对十组平台 artifact 和一个独立库源码 artifact，共十二个二进制包和一份库源码；不接受遗漏、额外文件、空文件或重名。生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`，再验证同一批 Arch 包的 OCI 元数据。
+6. 正式发布 job 重验文件 SHA-256。新标签用选定 SHA 显式创建、不覆盖；如果标签已存在，必须指向该 SHA。在创建草稿、发布 OCI 及公开 Release 的边界复查标签。标签 push 不自动触发 Release。
+7. 先把全部经验证文件上传到 GitHub Release 草稿，并核对 GitHub 返回的资产清单、上传状态、大小和 SHA-256；再从同一批文件发布 cpkg 双架构 OCI index，最后公开 GitHub 草稿。若 OCI 已发布而后续步骤失败，重跑发布 job 会从完整草稿恢复同一批字节，即使 Actions artifact 已过期；不会用重建的包覆盖草稿或 OCI 版本。若在上传草稿阶段中断，且草稿不完整，应核对并清理该未公开草稿后再重试；不要删除已经作为 cpkg 发布依据的完整草稿。
 
-GHCR 首次创建包默认是 Private。首次正式发行后，需要包所有者将 Cirrus 包可见性设为 Public；工作流验证匿名访问，不能匿名拉取时明确失败，不会把私有上传报告为可安装。调整可见性后可重跑失败的发布 job，继续使用原运行的同一批构建产物。详见 `linux/arch/cpkg/README.md`。
+GHCR 首次创建包默认是 Private。首次工作流上传 OCI 后，需要包所有者将 Cirrus 包可见性设为 Public；工作流验证匿名访问，不能匿名拉取时明确失败，不会把私有上传报告为可安装。调整可见性后可重跑失败的发布 job，继续使用原运行的同一批构建产物。详见 `linux/arch/cpkg/README.md`。
 
-`release-manifest` artifact 保存版本、源码提交、资产清单和校验值，保留 7 天；测试报告保留 3 天。二进制 artifact 保留 1 天，重跑时只替换当前运行的同名产物。完整 Release 和独立平台构建均不运行产物清理脚本；维护者按需手动删除旧 Actions 产物，清理时保留仍在运行或需要重跑验证的产物。
+`release-manifest` artifact 保存版本、源码提交、资产清单和校验值，保留 7 天。首次创建草稿时，发布 job 重新读取原平台包和独立库源码 artifact，并与这份只读清单比对；后续重跑使用完整草稿中的原文件。测试报告保留 3 天，平台包和独立库源码 artifact 保留 1 天；重跑只替换当前运行的同名产物。完整 Release 和独立平台构建均不运行产物清理脚本；维护者按需手动删除旧 Actions 产物，清理时保留仍在运行或需要重跑验证的产物。
 
 安装包可在保留期内下载；GitHub Release 资产、GHCR 包和编译缓存不属于此次 Actions 产物手动清理范围。单次完整构建的短时产物峰值仍可能超过 500 MB。验证此工作流不等于完成各平台安装或桌面运行回归。

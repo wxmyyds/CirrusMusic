@@ -33,14 +33,15 @@ class BackendHost : public QObject
     struct Paths {
         // The installation database (account records, device identity).
         QString database;
-        // The resource cache (covers, song details, lyrics): a private directory.
+        // Private disk caches; empty if the corresponding storage is unavailable.
         QString cache;
         QString keychainService;
         // The audio cache (played songs, ADR-0008): a private directory.
         QString audioCache;
     };
     // Native data/cache locations, created private (0700 on Unix, a private ACL on
-    // Windows). Refuses unsafe existing directories; nullopt with `error` set.
+    // Windows). Refuses unsafe existing directories. Only unavailable data (not
+    // an unavailable cache) returns nullopt with `error` set.
     static std::optional<Paths> preparePaths(QString* error);
     // Same preparation with caller-supplied native locations (also used by offline tests).
     static std::optional<Paths> preparePaths(const QString& dataLocation,

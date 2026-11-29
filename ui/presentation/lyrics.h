@@ -101,7 +101,7 @@ class CurrentLyrics : public QObject
     // At least one line has ruby (all lines then keep room for it).
     Q_PROPERTY(bool hasRuby READ hasRuby NOTIFY changed)
     Q_PROPERTY(cirrus::ui::LyricLinesModel* lines READ lines CONSTANT)
-    // User offset for this song in ms; positive shows the lyrics later.
+    // User offset for this timed document in ms; positive shows the lyrics later.
     Q_PROPERTY(qint64 offsetMs READ offsetMs NOTIFY offsetChanged)
     // Line and word times are this much behind the playback position (the user offset
     // plus the file's own, less where a preview clip starts): line time = positionMs -
@@ -151,7 +151,7 @@ class CurrentLyrics : public QObject
     void currentChanged();
 
   private:
-    void load();
+    void load(bool retry = false);
     void apply(const Outcome<SongLyrics>& outcome);
     void setStatus(lyrics::Status status);
     void updateCurrent();
@@ -161,6 +161,7 @@ class CurrentLyrics : public QObject
     LyricLinesModel* m_lines;
     Request m_request;
     QString m_key;
+    QString m_documentKey;
     quint64 m_generation = 0;
     int m_provider = playback::Netease;
     lyrics::Status m_status = lyrics::None;
@@ -171,7 +172,7 @@ class CurrentLyrics : public QObject
     bool m_hasRuby = false;
     qint64 m_trackOffsetMs = 0;
     qint64 m_previewStartMs = -1; // the player's
-    // User offsets by song key, kept across runs (the latest kOffsetsKept songs).
+    // User offsets by document key, kept across runs (the latest kOffsetsKept documents).
     void loadOffsets();
     void saveOffsets();
     QHash<QString, qint64> m_offsets;

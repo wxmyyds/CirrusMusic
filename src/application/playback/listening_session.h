@@ -78,6 +78,7 @@ class ListeningSession final : public QObject
     bool seek(qint64 clipPositionMs);
     bool setVolume(float linear);
     bool setModes(domain::QueueOrder order, domain::QueueRepeat repeat);
+    bool retryLyrics(domain::LoadToken expected);
     bool setLyricOffset(qint64 offsetMs);
     void clearHistory();
     void finishHistoryForStorage(); // composition shutdown only; never changes playback
@@ -192,6 +193,7 @@ class ListeningSession final : public QObject
     void reset();
     void cancelLyrics();
     void requestLyrics();
+    bool requestCurrentLyrics(const domain::PlaybackSourceSelection& selection, bool retry = false);
     void sourceSelected(domain::PlaybackSourceSelection selection);
     void refreshCursors();
     bool notifyHistory(bool notifyView = true);

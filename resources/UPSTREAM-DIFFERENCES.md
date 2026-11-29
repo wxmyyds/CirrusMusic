@@ -85,7 +85,7 @@ fork 有意不提供上游云盘管理与本地音乐上传功能，相关链路
 上游已有缓存体系，fork 重点补齐缓存初始化和安全访问约束：
 
 - 资源、音频、封面、歌曲信息和歌词缓存按账号隔离，并可跨应用重启复用。
-- 创建目录时即设置私有权限；已有目录则检查实际所有者、权限和路径类型，不安全时拒绝使用，不静默切换到另一个位置。
+- 创建目录时即设置私有权限；已有目录则检查实际所有者、权限和路径类型，不安全时拒绝使用，不切换到另一个磁盘缓存位置。与必需的数据库目录独立处理：只禁用不合规的可选缓存，在线资源查询和临时音频流继续可用。
 - Unix 检查 owner、目录/文件 mode 和符号链接；Windows 检查 ACL、owner 和 reparse point 等路径重定向风险。
 - 音频读取和摘要验证使用安全打开文件的路径，避免通过链接或不安全替换访问到缓存目录之外的内容。
 - 缓存清理、重启、Unicode/空格路径、账号隔离和正在播放文件的生命周期都有对应回归测试。
@@ -111,7 +111,7 @@ fork 的 Linux 包不把另一套 SDK 的 Qt、QtKeychain、ICU 或普通 FFmpeg
 | Debian 13 | 使用 `.deb`，Qt、QtKeychain、FFmpeg 和 ICU 由 Debian 系统包/Qt 依赖管理。 | 只在 Debian 应用工作树应用 Qt 6.8 兼容补丁；系统 Qt 达到补丁要求的更高版本时明确失败并要求移除补丁、接入新 API；公共主线 Qt 要求不下调。 |
 | Fedora 44 | 使用 `.rpm` 和 Fedora 官方 `ffmpeg-free`，不要求 RPM Fusion。 | 只在 Fedora 应用工作树应用 E-AC-3 接入补丁；E-AC-3 使用私有最小 FFmpeg 静态闭包，其余格式走系统 FFmpeg。 |
 
-Debian/Fedora 的包元数据根据 ELF 实际依赖、Qt 插件/QML 文件归属和发行版包名生成/核对。Fedora 私有 `libcirrus_eac3.so.1` 只在 E-AC-3 codec ID 路径使用，通过固定 C ABI、隐藏符号和版本脚本隔离内部 FFmpeg，不成为全局 FFmpeg 替代品。
+Arch 按实际 ELF 导入声明 FFmpeg SONAME 和 Qt 私有 ABI 包版本约束；Debian/Fedora 的包元数据根据 ELF 实际依赖、Qt 插件/QML 文件归属和发行版包名生成/核对。Fedora 私有 `libcirrus_eac3.so.2` 只在 E-AC-3 codec ID 路径使用，通过版本化 C ABI、隐藏符号和版本脚本隔离内部 FFmpeg，不成为全局 FFmpeg 替代品。
 
 实现与规则：`packaging/linux/debian/patches/0001-cirrus-debian-qt68.patch`、`packaging/linux/fedora/patches/0001-cirrus-fedora-eac3-backend.patch`、`packaging/linux/fedora/`、`packaging/linux/verify-system-qt.sh`、`packaging/linux/verify-system-ffmpeg.sh`、`packaging/linux/qt-runtime-dependencies.py` 和 `packaging/linux/build-common.sh`。
 

@@ -11,6 +11,7 @@ class FakeStreamResolver final : public application::IStreamResolver
         quint64 id;
         domain::SessionToken context;
         domain::StreamQuery query;
+        std::optional<domain::MediaSource> pinned;
     };
     QList<Request> requests;
     QList<quint64> canceled;
@@ -18,6 +19,13 @@ class FakeStreamResolver final : public application::IStreamResolver
     {
         const auto id = quint64(requests.size() + 1);
         requests.append({id, context, std::move(query)});
+        return id;
+    }
+    quint64 refresh(domain::SessionToken context, domain::StreamQuery query,
+                    const domain::MediaSource& pinned) override
+    {
+        const auto id = quint64(requests.size() + 1);
+        requests.append({id, context, std::move(query), pinned});
         return id;
     }
     void cancel(quint64 id) override { canceled.append(id); }

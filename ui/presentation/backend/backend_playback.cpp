@@ -185,6 +185,30 @@ qint64 positionAt(const PlaybackSnapshot& s, qint64 now)
     return s.durationMs >= 0 ? std::min(at, s.durationMs) : at;
 }
 
+QString timelineOf(const domain::PlaybackSourceSelection& source)
+{
+    // A Bilibili page has the same clock across its audio tracks/quality levels.
+    if (source.bili)
+        return QStringLiteral("bili:") + source.bili->bvid + u':' + source.bili->cid;
+    return QStringLiteral("netease:") + source.song.value;
+}
+
+std::optional<qint64> restoredSeekTarget(const domain::PlaybackSnapshot& play, qint64 songMs)
+{
+    if (!play.seekable || !play.durationMs ||
+        (play.state != PlaybackState::Ready && play.state != PlaybackState::Playing &&
+         play.state != PlaybackState::Paused))
+        return std::nullopt;
+    const qint64 mediaMs = songMs - (play.preview ? play.preview->startMs : 0);
+    // Keep the existing end margin; a saved point before this preview starts needs no seek.
+    return std::min(mediaMs, *play.durationMs - 1000);
+}
+
+playback::Provider providerOfTimeline(const QString& timeline)
+{
+    return timeline.startsWith(QLatin1StringView("bili:")) ? playback::Bilibili : playback::Netease;
+}
+
 // Everything but the clock; `current` by key (its details notify on their own).
 bool sameState(const PlaybackSnapshot& a, const PlaybackSnapshot& b)
 {
@@ -236,11 +260,18 @@ LanguageLyrics languageOf(const domain::LyricVersions& versions)
     return {trackOf(versions.standard), trackOf(versions.enhanced)};
 }
 
+QString lyricDocumentKey(const domain::SongLyrics& lyrics)
+{
+    if (const auto& bili = lyrics.biliSubtitle)
+        return QStringLiteral("bili:") + bili->bvid + u':' + bili->cid;
+    return QStringLiteral("netease:") + lyrics.song.value;
+}
+
 SongLyrics lyricsOf(const domain::SongLyrics& lyrics)
 {
     return {languageOf(lyrics.original), languageOf(lyrics.translation),
             languageOf(lyrics.romanization), lyrics.providerNoLyric.value_or(false),
-            lyrics.instrumental.value_or(false)};
+            lyrics.instrumental.value_or(false), lyricDocumentKey(lyrics)};
 }
 
 template <class T> Request replyLater(QObject* context, Reply<T> reply, Outcome<T> outcome)
@@ -332,8 +363,11 @@ void BackendPlayback::update()
     const qint64 now = playback::now();
     const bool newLoad = !(play.token == m_load);
     const bool live = play.state != PlaybackState::Empty || session.waitingForFm();
-    if (!live && m_live)
+    if (!live && m_live) {
         keep(now);
+        m_timeline.clear();
+        m_pendingSeek.reset();
+    }
     m_live = live;
     if (live) {
         m_kept.reset();
@@ -461,8 +495,9 @@ void BackendPlayback::update()
     }
 
     if (live) {
-        seekWhereKept(currentKey, play);
-        savePosition(next, now, false);
+        m_timeline = selectedTimeline(play);
+        seekWhereKept(currentKey, m_timeline, play);
+        savePosition(next, m_timeline, now, false);
     } else if (canResume() && !m_resume.isActive())
         m_resume.start();
     schedulePending();
@@ -498,7 +533,7 @@ void BackendPlayback::keep(qint64 now)
         return;
     Kept kept;
     kept.current = m_state.current;
-    kept.provider = m_state.provider;
+    kept.timeline = m_timeline;
     kept.durationMs = m_state.durationMs;
     kept.previewStartMs = m_state.previewStartMs;
     if (!m_removing && m_state.heartbeat && m_before) {
@@ -517,38 +552,50 @@ void BackendPlayback::keep(qint64 now)
         }
     }
     if (!m_removing) {
-        const bool returning = !m_seekKey.isEmpty() && m_seekKey == kept.current.key;
-        kept.songPositionMs =
-            returning ? m_seekSongMs // stopped again before getting back there
-                      : positionAt(m_state, now) + std::max<qint64>(m_state.previewStartMs, 0);
-        kept.resume =
-            returning || m_state.status == playback::Playing || m_state.status == playback::Loading;
+        const bool returning = m_pendingSeek && m_pendingSeek->token == m_load &&
+                               m_pendingSeek->key == kept.current.key;
+        if (returning) { // stopped again before getting back there
+            kept.timeline = m_pendingSeek->timeline;
+            kept.songPositionMs = m_pendingSeek->songMs;
+        } else if (!kept.timeline.isEmpty()) {
+            kept.songPositionMs = positionAt(m_state, now) +
+                                  std::max<qint64>(m_state.previewStartMs, 0);
+        }
+        kept.resume = m_state.status == playback::Playing || m_state.status == playback::Loading;
     }
     if (!kept.current.key.isEmpty())
         m_kept = std::move(kept);
-    savePosition(m_state, now, true);
+    savePosition(m_state, m_timeline, now, true);
 }
 
-void BackendPlayback::savePosition(const PlaybackSnapshot& state, qint64 now, bool stopped)
+void BackendPlayback::savePosition(const PlaybackSnapshot& state, const QString& timeline,
+                                   qint64 now, bool stopped)
 {
     // Stopped by a session change, the session is already another one's.
     if (!stopped && settled())
         m_positionAccount = m_facade->snapshot().accountId;
     const QString& key = state.current.key;
-    if (key.isEmpty() || (!stopped && !settled()))
+    if (key.isEmpty() || timeline.isEmpty() || (!stopped && !settled()))
         return;
-    const bool due = stopped || key != m_savedKey || state.status != m_savedStatus ||
-                     now - m_savedAt >= kSavePositionMs;
-    if (!due || state.status == playback::Loading)
+    // Ready, pause and shutdown can all observe the initial clock after the seek was
+    // sent but before it took effect. Leave the stored position alone until then.
+    if (m_pendingSeek && m_pendingSeek->token == m_load && m_pendingSeek->key == key &&
+        m_pendingSeek->timeline == timeline)
+        return;
+    const bool due = stopped || key != m_savedKey || timeline != m_savedTimeline ||
+                     state.status != m_savedStatus || now - m_savedAt >= kSavePositionMs;
+    if (!due || state.status == playback::Loading || state.status == playback::Failed)
         return;
     const qint64 songMs = state.status == playback::Ended
                               ? 0
                               : positionAt(state, now) + std::max<qint64>(state.previewStartMs, 0);
     m_savedKey = key;
+    m_savedTimeline = timeline;
     m_savedStatus = state.status;
     m_savedAt = now;
     QSettings().setValue(positionKey(m_positionAccount),
                          QVariantMap{{QStringLiteral("song"), key},
+                                     {QStringLiteral("timeline"), timeline},
                                      {QStringLiteral("positionMs"), songMs},
                                      {QStringLiteral("durationMs"), state.durationMs},
                                      {QStringLiteral("previewStartMs"), state.previewStartMs}});
@@ -559,9 +606,12 @@ std::optional<BackendPlayback::Saved> BackendPlayback::saved(const QString& song
     if (!m_facade)
         return std::nullopt;
     const QVariantMap map = QSettings().value(positionKey(m_facade->snapshot().accountId)).toMap();
-    if (map.value(QStringLiteral("song")).toString() != songKey)
+    // Older fork versions stored only the song key. Both sources could have
+    // written that position, so leave the queue intact but do not guess a clock.
+    const auto timeline = map.value(QStringLiteral("timeline")).toString();
+    if (map.value(QStringLiteral("song")).toString() != songKey || timeline.isEmpty())
         return std::nullopt;
-    return Saved{std::max<qint64>(map.value(QStringLiteral("positionMs")).toLongLong(), 0),
+    return Saved{timeline, std::max<qint64>(map.value(QStringLiteral("positionMs")).toLongLong(), 0),
                  map.value(QStringLiteral("durationMs"), -1).toLongLong(),
                  map.value(QStringLiteral("previewStartMs"), -1).toLongLong()};
 }
@@ -577,9 +627,11 @@ void BackendPlayback::showRestored(PlaybackSnapshot& next, qint64 now)
     next.status = playback::Paused;
     next.failure.reset();
     const auto last = saved(next.current.key);
+    if (last)
+        next.provider = providerOfTimeline(last->timeline);
     next.durationMs = last && last->durationMs > 0 ? last->durationMs : next.current.durationMs;
     next.previewStartMs = last ? last->previewStartMs : -1;
-    next.seekable = next.durationMs > 0;
+    next.seekable = last && next.durationMs > 0;
     next.positionMs =
         last ? std::max<qint64>(last->songMs - std::max<qint64>(next.previewStartMs, 0), 0) : 0;
     if (next.durationMs > 0)
@@ -594,15 +646,12 @@ void BackendPlayback::playRestored()
     if (active.isNull())
         return;
     const QString key = m_state.current.key;
-    m_seekKey.clear();
-    if (const auto last = saved(key); last && last->songMs > 0) {
-        m_seekKey = key;
-        m_seekSongMs = last->songMs;
-    }
-    if (m_session->restoredFm())
-        m_session->resumeFm(active, quality());
-    else
-        m_session->select(active);
+    const auto last = saved(key);
+    m_pendingSeek.reset();
+    const bool accepted = m_session->restoredFm() ? m_session->resumeFm(active, quality())
+                                                  : m_session->select(active);
+    if (accepted && last)
+        rememberSeek(key, last->timeline, last->songMs);
 }
 
 bool BackendPlayback::resumeRestoredFm(int step)
@@ -612,7 +661,7 @@ bool BackendPlayback::resumeRestoredFm(int step)
     const int row = m_state.queueIndex + step;
     if (step < 0 && row < 0)
         return true; // nothing before the first
-    m_seekKey.clear();
+    m_pendingSeek.reset();
     m_session->resumeFm(row >= 0 && row < m_entries.size() ? m_entries.at(row) : QUuid(),
                         quality());
     return true;
@@ -628,11 +677,11 @@ void BackendPlayback::showKept(PlaybackSnapshot& next, qint64 now)
     next.status = kept.songPositionMs > 0 || kept.resume ? playback::Paused : playback::Ended;
     next.failure.reset();
     next.current = kept.current;
-    next.provider = kept.provider;
+    next.provider = providerOfTimeline(kept.timeline);
     next.generation = 0;
     next.durationMs = kept.durationMs;
     next.previewStartMs = kept.previewStartMs;
-    next.seekable = kept.durationMs > 0;
+    next.seekable = !kept.timeline.isEmpty() && kept.durationMs > 0;
     next.positionMs =
         std::max<qint64>(kept.songPositionMs - std::max<qint64>(kept.previewStartMs, 0), 0);
     next.positionAt = now;
@@ -670,45 +719,108 @@ void BackendPlayback::replay(int index)
 {
     if (!m_session || !m_kept)
         return;
-    const Kept& kept = *m_kept;
+    // startQueue can synchronously replace the snapshot and retire m_kept.
+    const Kept kept = *m_kept;
+    m_pendingSeek.reset();
     if (kept.keys.isEmpty()) {
-        startQueue({kept.current.key}, 0, {}, {kept.current.voice});
+        if (startQueue({kept.current.key}, 0, {}, {kept.current.voice}))
+            rememberSeek(kept.current.key, kept.timeline, kept.songPositionMs);
         return;
     }
     index = std::clamp(index, 0, int(kept.keys.size()) - 1);
-    m_seekKey.clear();
-    if (index == kept.index && kept.songPositionMs > 0) {
-        m_seekKey = kept.keys.at(index);
-        m_seekSongMs = kept.songPositionMs;
-    }
-    startQueue(kept.keys, index, kept.origins, kept.voices);
+    if (startQueue(kept.keys, index, kept.origins, kept.voices) && index == kept.index)
+        rememberSeek(kept.current.key, kept.timeline, kept.songPositionMs);
 }
 
-void BackendPlayback::seekWhereKept(const QString& key, const domain::PlaybackSnapshot& play)
+void BackendPlayback::rememberSeek(const QString& key, const QString& timeline, qint64 songMs)
 {
-    if (m_seekKey.isEmpty())
+    if (timeline.isEmpty() || songMs <= 0 || !m_session || m_state.current.key != key)
         return;
-    if (key != m_seekKey) {
-        if (!key.isEmpty())
-            m_seekKey.clear(); // another song now
+    const auto play = m_session->playback();
+    if (!play.token.generation || play.token != m_load)
+        return;
+    m_pendingSeek = PendingSeek{play.token, key, timeline, songMs, false, std::nullopt};
+    seekWhereKept(key, m_timeline, play);
+}
+
+QString BackendPlayback::selectedTimeline(const domain::PlaybackSnapshot& play) const
+{
+    const auto source = m_facade ? m_facade->playbackSource(play.token.generation) : std::nullopt;
+    return source && source->token == play.token && source->provider == play.provider &&
+                   source->song == play.song
+               ? timelineOf(*source)
+               : QString{};
+}
+
+void BackendPlayback::seekWhereKept(const QString& key, const QString& timeline,
+                                    const domain::PlaybackSnapshot& play)
+{
+    if (!m_pendingSeek)
+        return;
+    auto& pending = *m_pendingSeek;
+    if (play.token != pending.token || key != pending.key ||
+        (!timeline.isEmpty() && pending.timeline != timeline) ||
+        play.state == PlaybackState::Empty) {
+        m_pendingSeek.reset();
         return;
     }
-    if (!play.seekable ||
-        (play.state != PlaybackState::Ready && play.state != PlaybackState::Playing &&
-         play.state != PlaybackState::Paused))
+    if (auto& dispatched = pending.dispatched; dispatched) {
+        if (play.seekRevision > dispatched->seekRevision) {
+            dispatched->seekRevision = play.seekRevision;
+            // The coordinator clamps a manual seek to the last millisecond of the media.
+            if (timeline == pending.timeline && play.durationMs &&
+                play.positionMs == std::min(dispatched->targetMs,
+                                            std::max<qint64>(0, *play.durationMs - 1))) {
+                m_pendingSeek.reset();
+                m_savedKey.clear(); // the confirmed position is due now
+            }
+        }
         return;
-    m_seekKey.clear();
-    qint64 target = m_seekSongMs - (play.preview ? play.preview->startMs : 0);
-    if (play.durationMs)
-        target = std::min(target, *play.durationMs - 1000);
-    if (target > 0)
-        QMetaObject::invokeMethod(
-            this,
-            [this, target] {
-                if (m_session)
-                    m_session->seek(target);
-            },
-            Qt::QueuedConnection);
+    }
+    if (timeline.isEmpty() || pending.dispatchScheduled)
+        return;
+    const auto target = restoredSeekTarget(play, pending.songMs);
+    if (!target)
+        return;
+    if (*target <= 0) {
+        m_pendingSeek.reset(); // the mapped position does not require a seek
+        return;
+    }
+    pending.dispatchScheduled = true;
+    QMetaObject::invokeMethod(
+        this, [this, token = play.token] { dispatchKeptSeek(token); }, Qt::QueuedConnection);
+}
+
+void BackendPlayback::dispatchKeptSeek(domain::LoadToken token)
+{
+    if (!m_pendingSeek || m_pendingSeek->token != token || !m_pendingSeek->dispatchScheduled ||
+        m_pendingSeek->dispatched)
+        return;
+    auto& pending = *m_pendingSeek;
+    pending.dispatchScheduled = false;
+    if (!m_session || !settled() || m_facade->playback().token != token)
+        return;
+    const auto play = m_session->playback();
+    if (play.token != token || pending.key != m_state.current.key)
+        return;
+    // A selection may arrive before its playback snapshot. Process it through the same
+    // timeline and persistence path instead of dispatching against a cached selection.
+    const auto timeline = selectedTimeline(play);
+    if (timeline.isEmpty())
+        return;
+    if (timeline != pending.timeline) {
+        update();
+        return;
+    }
+    const auto target = restoredSeekTarget(play, pending.songMs);
+    if (!target || *target <= 0)
+        return;
+    // Mark it before submitting through the owner, which can notify synchronously.
+    // Play/Pause changes transport intent, not this load or its position goal.
+    pending.dispatchScheduled = true; // no second attempt on this load
+    pending.dispatched = PendingSeek::Dispatched{*target, play.seekRevision};
+    if (!m_session->seek(*target)) // refusal emits no command; leave the stored progress alone
+        pending.dispatched.reset();
 }
 
 void BackendPlayback::fetchDetails(const QString& key)
@@ -760,11 +872,11 @@ void BackendPlayback::playVoices(const QStringList& keys, int index)
     startQueue(keys, index, {}, QList<bool>(keys.size(), true));
 }
 
-void BackendPlayback::startQueue(const QStringList& keys, int index,
+bool BackendPlayback::startQueue(const QStringList& keys, int index,
                                  const QList<PlayOrigin>& origins, const QList<bool>& voices)
 {
     if (!m_session || index < 0 || index >= keys.size())
-        return;
+        return false;
     cancelHeartbeat(); // another queue now
     loadVoices();
     QList<domain::SongId> ids;
@@ -808,7 +920,7 @@ void BackendPlayback::startQueue(const QStringList& keys, int index,
                                  ? QStringLiteral("len:%1").arg(origin.id.size())
                                  : origin.id}});
     if (start < 0)
-        return;
+        return false;
     // The backend's queue holds so many; keep those around the one chosen.
     constexpr qsizetype most = domain::MaximumSavedQueueEntries;
     if (ids.size() > most) {
@@ -829,7 +941,7 @@ void BackendPlayback::startQueue(const QStringList& keys, int index,
                                  anyVoice ? programs : QList<domain::ProgramId>{}) ||
         !m_session) {
         log::warn(lcUi, "player.play_refused");
-        return;
+        return false;
     }
     m_voices = std::move(voiceDetails); // the queue's, now
     saveVoices();
@@ -840,6 +952,7 @@ void BackendPlayback::startQueue(const QStringList& keys, int index,
         if (idOrigins.at(i).kind != playback::NoOrigin)
             m_origins.insert(entries.at(i).id, idOrigins.at(i));
     saveOrigins();
+    return true;
 }
 
 PlayOrigin BackendPlayback::originOf(QUuid entry)
@@ -1031,19 +1144,34 @@ void BackendPlayback::seek(qint64 positionMs)
         return;
     positionMs = std::max<qint64>(positionMs, 0);
     if (m_kept && !m_live) {
+        if (m_kept->timeline.isEmpty())
+            return;
         m_kept->songPositionMs = positionMs + std::max<qint64>(m_kept->previewStartMs, 0);
         update();
         return;
     }
     if (!m_live && !m_state.current.key.isEmpty()) {
-        // The restored queue: where play starts.
+        // The restored queue: where play starts on the last known timeline.
+        const auto last = saved(m_state.current.key);
+        if (!last)
+            return;
         PlaybackSnapshot at = m_state;
         at.positionMs = positionMs;
         at.positionAt = playback::now();
         at.rate = 0;
         m_savedKey.clear(); // due now
-        savePosition(at, at.positionAt, false);
+        savePosition(at, last->timeline, at.positionAt, false);
         update();
+        return;
+    }
+    if (m_pendingSeek) {
+        // A manual seek replaces the restore target, not the saved progress. The engine
+        // may still be at zero (or confirm the original seek) until the new seek lands.
+        const auto previous = *m_pendingSeek;
+        m_pendingSeek->dispatched =
+            PendingSeek::Dispatched{positionMs, m_session->playback().seekRevision};
+        if (!m_session->seek(positionMs)) // refusal emits no command
+            m_pendingSeek = previous;
         return;
     }
     m_session->seek(positionMs);
@@ -1058,7 +1186,7 @@ void BackendPlayback::playAt(int index)
             replay(index);
         return;
     }
-    if (index == m_state.queueIndex && m_session->restoredFm()) {
+    if (!m_live && index == m_state.queueIndex && !m_session->queue().active.isNull()) {
         playRestored(); // where it was
         return;
     }
@@ -1083,6 +1211,7 @@ void BackendPlayback::removeAt(int index)
                 kept.index = kept.keys.isEmpty() ? -1 : 0;
             kept.current = songInfo(kept.index >= 0 ? kept.keys.at(kept.index) : QString());
             kept.songPositionMs = 0;
+            kept.timeline.clear();
             kept.durationMs = kept.current.durationMs;
             kept.previewStartMs = -1;
             if (kept.current.key.isEmpty())
@@ -1293,7 +1422,7 @@ void BackendPlayback::applyNormalization()
 BiliAccountState BackendPlayback::biliAccount() const
 {
     const auto state = m_runtime.biliAccount();
-    return {int(state.status), state.name};
+    return {int(state.status), state.name, state.signedIn};
 }
 
 void BackendPlayback::saveBiliCookie(const QString& cookie)
@@ -1552,12 +1681,54 @@ BackendLyrics::~BackendLyrics() = default;
 
 Request BackendLyrics::lyrics(const QString& songKey, Reply<SongLyrics> reply)
 {
+    return request(songKey, std::nullopt, std::move(reply));
+}
+
+Request BackendLyrics::retryLyrics(const QString& songKey, quint64 generation, Reply<SongLyrics> reply)
+{
+    return request(songKey, generation, std::move(reply));
+}
+
+void BackendLyrics::onPlaybackLyricsReload(QObject* receiver, std::function<void(quint64)> reload)
+{
+    connect(m_session, &ListeningSession::lyricsChanged, receiver,
+            [session = m_session, reload = std::move(reload)](domain::LyricsState state) {
+                if (session && state == domain::LyricsState::Loading)
+                    reload(session->playback().token.generation);
+            });
+}
+
+void BackendLyrics::setLyricOffset(quint64 generation, const QString& documentKey, qint64 offset)
+{
+    if (!generation || !m_session || m_session->playback().token.generation != generation)
+        return;
+    const auto current = m_session->lyrics();
+    if (current && lyricDocumentKey(*current) == documentKey)
+        m_session->setLyricOffset(offset);
+}
+
+Request BackendLyrics::request(const QString& songKey, std::optional<quint64> retryGeneration,
+                               Reply<SongLyrics> reply)
+{
     if (!domain::validMusicId(songKey))
         return replyLater(
             this, std::move(reply),
             Outcome<SongLyrics>{std::nullopt, false, Failure{failure::Rejected, std::nullopt}});
     auto job = std::make_shared<Job>(Job{songKey, std::move(reply)});
-    QTimer::singleShot(0, this, [this, job] {
+    QTimer::singleShot(0, this, [this, job, retryGeneration] {
+        if (!job->reply)
+            return;
+        if (retryGeneration) {
+            const auto generation = m_facade ? m_facade->playbackLyricGeneration({job->key}) : 0;
+            if (*retryGeneration != generation ||
+                (generation && (!m_session || m_session->playback().token.generation != generation ||
+                                !m_session->retryLyrics(m_session->playback().token)))) {
+                job->finish(Outcome<SongLyrics>{std::nullopt, false,
+                                               Failure{failure::Rejected, std::nullopt}});
+                return;
+            }
+            job->generation = generation;
+        }
         if (job->reply && !routePlayback(job))
             start(job);
     });

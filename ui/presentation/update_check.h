@@ -34,7 +34,7 @@ class UpdateCheck : public QObject
     QML_UNCREATABLE("Use App.updates")
     Q_PROPERTY(int status READ status NOTIFY changed)   // UpdateCheck.Status
     Q_PROPERTY(int failure READ failure NOTIFY changed) // UpdateCheck.Failure
-    Q_PROPERTY(int install READ install CONSTANT)       // UpdateCheck.Install
+    Q_PROPERTY(QString installHint READ installHint NOTIFY changed)
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY changed)
     Q_PROPERTY(QString title READ title NOTIFY changed)
     Q_PROPERTY(QString notes READ notes NOTIFY changed)
@@ -57,9 +57,6 @@ class UpdateCheck : public QObject
     // Server: GitHub answered with an error of its own (not the network).
     enum Failure { NoFailure, Network, Limited, Invalid, Server };
     Q_ENUM(Failure)
-    // How this copy was installed: what to download for an update.
-    enum Install { Development, Deb, AppImage, WindowsSetup, WindowsZip, Aur, MacDmg };
-    Q_ENUM(Install)
     // The installer's download: not started, under way, downloaded and checked, or not.
     enum Download { NoDownload, Downloading, Downloaded, DownloadFailed };
     Q_ENUM(Download)
@@ -71,7 +68,7 @@ class UpdateCheck : public QObject
 
     [[nodiscard]] int status() const { return m_status; }
     [[nodiscard]] int failure() const { return m_failure; }
-    [[nodiscard]] int install() const { return m_install; }
+    [[nodiscard]] QString installHint() const;
     [[nodiscard]] QString latestVersion() const { return m_release.version; }
     [[nodiscard]] QString title() const { return m_release.title; }
     [[nodiscard]] QString notes() const { return m_release.notes; }
@@ -83,9 +80,8 @@ class UpdateCheck : public QObject
     [[nodiscard]] int downloadFailure() const { return m_downloadFailure; }
     [[nodiscard]] qreal downloadProgress() const;
 
-    // The build's package ("linux", "windows", "macos", "aur"; empty for a development build),
-    // from CMake's CIRRUS_PACKAGE; the install kind is refined at run time (an AppImage,
-    // the Windows installer). Call once, before the event loop.
+    // CMake's CIRRUS_PACKAGE is empty for development builds. The Windows ZIP and
+    // installer share a build and are distinguished at runtime. Call before the event loop.
     void setPackage(const QString& package);
 
     Q_INVOKABLE void check();
@@ -124,7 +120,7 @@ class UpdateCheck : public QObject
     [[nodiscard]] QString downloadFolder() const;
 
     AppSettings* m_settings;
-    Install m_install = Development;
+    updates::Install m_install = updates::Install::Development;
     Status m_status = Idle;
     Failure m_failure = NoFailure;
     updates::Release m_release;

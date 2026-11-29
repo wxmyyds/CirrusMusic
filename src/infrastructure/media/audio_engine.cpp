@@ -128,7 +128,7 @@ struct AudioEngine::Producer {
         std::lock_guard guard(lock);
         return !quit && !seekTo;
     }
-    void run(AudioEngine* engine, LoadToken token, bool reopening);
+    void run(AudioEngine* engine, std::weak_ptr<Producer> self, LoadToken token, bool reopening);
 
   private:
     // The next track opened ahead, its transition planned, while the current one plays.
@@ -428,13 +428,19 @@ bool AudioEngine::Producer::crossLate()
     return true;
 }
 
-void AudioEngine::Producer::run(AudioEngine* engine, LoadToken token, bool reopening)
+void AudioEngine::Producer::run(AudioEngine* engine, std::weak_ptr<Producer> self, LoadToken token,
+                                bool reopening)
 {
     const auto failed = [&](PlaybackError error) {
         if (quitting())
             return; // stopping interrupted it; not a failure
         QMetaObject::invokeMethod(
-            engine, [engine, token, error] { engine->fail(token, error); }, Qt::QueuedConnection);
+            engine,
+            [engine, self, token, error] {
+                if (const auto producer = self.lock(); producer && producer == engine->m_producer)
+                    engine->fail(token, error);
+            },
+            Qt::QueuedConnection);
     };
     auto decoder = std::make_unique<AudioDecoder>();
     if (!decoder->open(stream, format)) {
@@ -684,10 +690,11 @@ void AudioEngine::startProducer(qint64 positionMs, bool seek)
     m_stream->clearInterrupt(); // left over from stopping the previous producer
     const bool reopening = m_ready;
     Producer* raw = producer.get();
-    producer->thread = std::thread([raw, engine = this, token = m_token, reopening] {
-        QThread::currentThread()->setObjectName(QStringLiteral("decode")); // in the log
-        raw->run(engine, token, reopening);
-    });
+    producer->thread = std::thread(
+        [raw, self = std::weak_ptr<Producer>(producer), engine = this, token = m_token, reopening] {
+            QThread::currentThread()->setObjectName(QStringLiteral("decode")); // in the log
+            raw->run(engine, self, token, reopening);
+        });
     m_producer = std::move(producer);
     m_seekSerial = 0;
 }
@@ -734,8 +741,10 @@ void AudioEngine::stop()
     m_curFull = false;
     m_curLookedUp = false;
     m_vocals.clear();
-    if (m_next)
+    if (m_next) {
         cancelAnalysis(m_next->reader, m_next->job);
+        m_store.cancelPrefetch(m_next->source);
+    }
     m_next.reset();
     if (m_stream) {
         m_stream->cancel();
@@ -830,6 +839,10 @@ void AudioEngine::tick()
         nextDuration = m_producer->nextDurationMs;
         nextFailed = std::exchange(m_producer->nextFailed, false);
     }
+    if (nextFailed && m_next) {
+        cancelAnalysis(m_next->reader, m_next->job);
+        m_next.reset(); // this track just ends; the next is loaded the usual way
+    }
     if (serial != m_seekSerial) {
         m_seekSerial = serial;
         m_meter.breakInterval();
@@ -838,8 +851,6 @@ void AudioEngine::tick()
         if (!m_active || token != m_token)
             return;
     }
-    if (nextFailed)
-        m_next.reset(); // this track just ends; the next is loaded the usual way
     if (crossed && !seeking && quint64(playedFrames()) >= boundary) {
         advance(nextDuration, nextStart, nextBase);
         return;
@@ -967,13 +978,15 @@ void AudioEngine::dropNext()
     if (m_producer) {
         std::lock_guard guard(m_producer->lock);
         crossed = m_producer->crossed;
+        m_producer->nextFailed = false; // any pending failure belongs to the retired preload
         if (!crossed)
             m_producer->nextStream.reset();
     }
     cancelAnalysis(m_next->reader, m_next->job);
+    m_store.cancelPrefetch(m_next->source);
     if (crossed) {
         // Already decoding it: decode this track again from where it plays.
-        const qint64 at = position();
+        const qint64 at = std::min(position(), std::max<qint64>(0, clipLength() - 1));
         stopProducer(FlushTail::Cut);
         m_next.reset();
         startProducer(at, true);
@@ -1028,9 +1041,11 @@ void AudioEngine::advance(qint64 durationMs, quint64 startFrame, qint64 baseMs)
 void AudioEngine::refresh(LoadToken token, MediaSource source)
 {
     std::shared_ptr<AudioStream> stream;
-    if (m_active && token == m_token)
+    if (m_active && token == m_token) {
+        m_source.url = source.url;
+        m_source.validUntil = source.validUntil;
         stream = m_stream;
-    else if (m_active && m_next && token == m_next->token) {
+    } else if (m_active && m_next && token == m_next->token) {
         m_next->source.url = source.url;
         m_next->source.validUntil = source.validUntil;
         stream = m_next->stream;

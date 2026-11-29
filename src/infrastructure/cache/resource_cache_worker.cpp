@@ -18,10 +18,13 @@ CacheResult failure(quint64 id, CacheError error)
 } // namespace
 ResourceCacheWorker::ResourceCacheWorker(storage::DatabaseWorker& db, QString root, Context context,
                                          QObject* parent)
-    : QObject(parent), m_store(db, std::move(root)), m_context(std::move(context))
+    : QObject(parent), m_context(std::move(context))
 {
-    connect(&m_store, &ResourceCacheStore::completed, this, &ResourceCacheWorker::stored);
-    connect(&m_store, &ResourceCacheStore::idle, this, &ResourceCacheWorker::drain);
+    if (!root.isEmpty()) {
+        m_store = std::make_unique<ResourceCacheStore>(db, std::move(root));
+        connect(m_store.get(), &ResourceCacheStore::completed, this, &ResourceCacheWorker::stored);
+        connect(m_store.get(), &ResourceCacheStore::idle, this, &ResourceCacheWorker::drain);
+    }
     connect(&m_fetcher, &CoverFetcher::completed, this, &ResourceCacheWorker::fetched);
 }
 bool ResourceCacheWorker::live(const CacheJob& job) const
@@ -59,6 +62,20 @@ void ResourceCacheWorker::submit(CacheJob job)
     }
     const auto id = job.id;
     m_jobs.insert(id, job);
+    if (!m_store) {
+        // Disk was explicitly disabled during path preparation, not a failed disk read.
+        if (job.operation == CacheOperation::Cover && job.mode != CacheReadMode::CacheOnly) {
+            fetch(job);
+        } else if (job.operation == CacheOperation::Read || job.operation == CacheOperation::Cover) {
+            CacheResult miss;
+            miss.id = id;
+            miss.status = CacheStatus::Miss;
+            finish(std::move(miss));
+        } else {
+            finish(failure(id, CacheError::Disabled));
+        }
+        return;
+    }
     if (job.operation == CacheOperation::Clear || job.operation == CacheOperation::ClearAll ||
         job.operation == CacheOperation::Remove) {
         const auto ids = m_jobs.keys();
@@ -72,7 +89,7 @@ void ResourceCacheWorker::submit(CacheJob job)
     if (job.operation == CacheOperation::Cover && job.mode == CacheReadMode::Refresh)
         fetch(job);
     else
-        m_store.submit(std::move(job));
+        m_store->submit(std::move(job));
 }
 void ResourceCacheWorker::stored(CacheResult result)
 {
@@ -144,7 +161,7 @@ void ResourceCacheWorker::fetched(quint64 id, CacheError error, QByteArray bytes
         return;
     }
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    if (ttlMs <= 0 || ttlMs > maximumCacheTtl(CacheKind::Cover) || now <= 0 ||
+    if (!m_store || ttlMs <= 0 || ttlMs > maximumCacheTtl(CacheKind::Cover) || now <= 0 ||
         now > 253402300799999LL - 7 * CacheDayMs) {
         CacheResult result;
         result.id = id;
@@ -158,7 +175,7 @@ void ResourceCacheWorker::fetched(quint64 id, CacheError error, QByteArray bytes
     job.payload = std::move(bytes);
     job.ttlMs = ttlMs;
     job.notAfterMs = now + ttlMs;
-    m_store.submit(std::move(job));
+    m_store->submit(std::move(job));
 }
 void ResourceCacheWorker::finish(CacheResult result)
 {
@@ -204,14 +221,14 @@ void ResourceCacheWorker::close()
 }
 bool ResourceCacheWorker::idle() const
 {
-    return m_jobs.isEmpty() && m_store.pending() == 0 && !m_clear;
+    return m_jobs.isEmpty() && (!m_store || m_store->pending() == 0) && !m_clear;
 }
 void ResourceCacheWorker::drain()
 {
-    if (m_clear && m_store.pending() == 0 && !m_closed) {
+    if (m_clear && m_store && m_store->pending() == 0 && !m_closed) {
         const auto job = *m_clear;
         m_clear.reset();
-        m_store.submit(job);
+        m_store->submit(job);
         return;
     }
     if (idle())

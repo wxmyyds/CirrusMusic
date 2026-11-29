@@ -3,6 +3,7 @@
 
 #include <QJsonArray>
 #include <algorithm>
+#include <utility>
 
 namespace cirrus::bilibili
 {
@@ -47,8 +48,9 @@ std::optional<AudioStream> dashItem(const QJsonObject& object)
                           ? text(object, "mimeType")
                           : text(object, "mime_type");
     stream.codecs = text(object, "codecs");
-    stream.bitrateKbps = int(std::clamp<qint64>(
-        object.value(QStringLiteral("bandwidth")).toInteger() / 1000, 0, 2147483647));
+    stream.dashBandwidthBps =
+        std::max<qint64>(0, object.value(QStringLiteral("bandwidth")).toInteger());
+    stream.bitrateKbps = int(std::min<qint64>(stream.dashBandwidthBps / 1000, 2147483647));
     stream.candidates = prioritize(baseUrl, backups);
     stream.url = stream.candidates.isEmpty() ? baseUrl : stream.candidates.first();
     stream.size = std::max<qint64>(0, object.value(QStringLiteral("size")).toInteger());
@@ -102,26 +104,24 @@ PlayUrlMapping mapPlayUrl(const QJsonObject& data)
     result.videoAvailable =
         !dash.value(QStringLiteral("video")).toArray().isEmpty() || !durl.isEmpty();
 
-    if (result.streams.isEmpty()) {
-        // Only the single whole-file mp4 is a real fallback; a multi-part durl is not audio.
-        if (durl.size() == 1 && durl.first().isObject()) {
-            const auto item = durl.first().toObject();
-            const auto url = text(item, "url");
-            if (!url.isEmpty()) {
-                AudioStream stream;
-                const auto lengthMs = item.value(QStringLiteral("length")).toInteger();
-                const auto size = item.value(QStringLiteral("size")).toInteger();
-                stream.bitrateKbps =
-                    lengthMs > 0 ? int(std::max<qint64>(0, size * 8 / lengthMs)) : 0;
-                stream.size = std::max<qint64>(0, size);
-                stream.mimeType = QStringLiteral("video/mp4");
-                const auto backups = item.contains(QStringLiteral("backup_url"))
-                                         ? item.value(QStringLiteral("backup_url")).toArray()
-                                         : item.value(QStringLiteral("backupUrl")).toArray();
-                stream.candidates = prioritize(url, stringList(backups));
-                stream.url = stream.candidates.isEmpty() ? url : stream.candidates.first();
-                result.streams.append(stream);
-            }
+    // A multi-part durl cannot be treated as a single stream.
+    if (durl.size() == 1 && durl.first().isObject()) {
+        const auto item = durl.first().toObject();
+        const auto url = text(item, "url");
+        if (!url.isEmpty()) {
+            AudioStream stream;
+            stream.progressive = true;
+            const auto lengthMs = item.value(QStringLiteral("length")).toInteger();
+            const auto size = item.value(QStringLiteral("size")).toInteger();
+            stream.bitrateKbps = lengthMs > 0 ? int(std::max<qint64>(0, size * 8 / lengthMs)) : 0;
+            stream.size = std::max<qint64>(0, size);
+            stream.mimeType = QStringLiteral("video/mp4");
+            const auto backups = item.contains(QStringLiteral("backup_url"))
+                                     ? item.value(QStringLiteral("backup_url")).toArray()
+                                     : item.value(QStringLiteral("backupUrl")).toArray();
+            stream.candidates = prioritize(url, stringList(backups));
+            stream.url = stream.candidates.isEmpty() ? url : stream.candidates.first();
+            mapping.progressive = std::move(stream);
         }
     }
     return mapping;

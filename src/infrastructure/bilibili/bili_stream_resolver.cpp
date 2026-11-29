@@ -61,23 +61,6 @@ QString formatOf(const AudioStream& stream)
     return {};
 }
 
-constexpr auto kBiliAutoPrefix = "bili-auto-";
-
-// A stable cache name for this stream: the video, its page, and which track of it. Not a
-// digest: a stream-addressed source is trusted once it decodes.
-QString streamKeyOf(const AudioStream& stream, const QString& bvid, const QString& cid)
-{
-    QString part;
-    if (!stream.qualityTag.trimmed().isEmpty())
-        part = QStringLiteral("tag-") + stream.qualityTag.trimmed().toLower();
-    else if (stream.id > 0)
-        part = QStringLiteral("id-") + QString::number(stream.id);
-    else
-        part = QStringLiteral("quality-") + qualityKeyOf(stream) + u'-' +
-               QString::number(stream.bitrateKbps);
-    return QString::fromLatin1(kBiliAutoPrefix) + bvid + u'-' + cid + u'-' + part;
-}
-
 std::optional<SongTargetInfo> targetOf(const Song& song)
 {
     if (song.title.trimmed().isEmpty())
@@ -140,6 +123,23 @@ quint64 StreamResolver::resolve(SessionToken context, StreamQuery query)
     }
     m_pending[id].gatewayId = gatewayId;
     m_gatewayIds.insert(gatewayId, id);
+    return id;
+}
+
+quint64 StreamResolver::refresh(SessionToken context, StreamQuery query, const MediaSource& pinned)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const auto* key = std::get_if<StreamKey>(&pinned.identity);
+    if (!m_api || m_pending.size() >= 16 || !validMusicId(query.song.value) ||
+        pinned.provider != SourceProvider::Bilibili || !pinned.bili || !key)
+        return 0;
+    const auto& meta = *pinned.bili;
+    const auto apiId = m_api->refresh(meta.bvid, meta.cid, meta.streamId, key->key);
+    if (!apiId)
+        return 0;
+    const auto id = ++m_nextId;
+    m_pending.insert(id, Pending{context, std::move(query), 0, apiId});
+    m_apiIds.insert(apiId, id);
     return id;
 }
 
@@ -224,9 +224,7 @@ void StreamResolver::resolved(quint64 apiId, BiliApi::Result result)
     base.identity = StreamKey{streamKeyOf(stream, result.bvid, result.cid)};
     base.referer = QString::fromLatin1(kBiliReferer);
     base.userAgent = QString::fromLatin1(kBiliUserAgent);
-    base.bili = BiliStreamMeta{result.bvid, result.cid,
-                               stream.id > 0 ? QString::number(stream.id) : QString{},
-                               stream.qualityTag};
+    base.bili = BiliStreamMeta{result.bvid, result.cid, streamIdOf(stream), stream.qualityTag};
     log::debug(lcApi, "bili.source",
                {{"song", it->query.song.value},
                 {"bvid", result.bvid},

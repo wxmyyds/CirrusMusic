@@ -20,6 +20,8 @@ class ByteSource
     virtual qint64 read(qint64 position, char* out, qint64 maximum) = 0;
     // Why reads fail for good; nullopt while they work (or were only interrupted).
     [[nodiscard]] virtual std::optional<domain::PlaybackError> failure() const = 0;
+    // The demuxer/codec identified invalid media bytes, not an interrupted or failed read.
+    virtual void invalidateDecodedBytes() {}
 };
 
 // A whole file on disk, read on the caller's thread. Not for played sources: those go

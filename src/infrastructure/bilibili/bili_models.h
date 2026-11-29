@@ -14,12 +14,14 @@ struct AudioStream {
     int id = 0;
     QString mimeType;
     int bitrateKbps = 0;
+    qint64 dashBandwidthBps = 0; // exact provider bandwidth for ID-less DASH identity
     QString qualityTag; // "dolby", "hires" or empty (regular AAC)
     QString codecs;
     QString url;
     QStringList candidates;
     qint64 size = 0;
     QByteArray md5; // 32 lowercase hex when the provider supplied one; never trusted blindly
+    bool progressive = false; // the single whole-file durl, not a DASH representation
 
     friend bool operator==(const AudioStream&, const AudioStream&) = default;
 };

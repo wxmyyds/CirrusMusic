@@ -1139,7 +1139,7 @@ diff --git a/ui/presentation/backend/backend_host.cpp b/ui/presentation/backend/
 +    return storage::isPrivateDirectory(path);
  }
  
- } // namespace
+ bool cleanLocation(const QString& location)
 diff --git a/ui/presentation/diagnostic_report.cpp b/ui/presentation/diagnostic_report.cpp
 --- a/ui/presentation/diagnostic_report.cpp
 +++ b/ui/presentation/diagnostic_report.cpp

@@ -28,6 +28,8 @@ class StreamResolver final : public application::IStreamResolver
     ~StreamResolver() override;
 
     quint64 resolve(domain::SessionToken context, domain::StreamQuery query) override;
+    quint64 refresh(domain::SessionToken context, domain::StreamQuery query,
+                    const domain::MediaSource& pinned) override;
     void cancel(quint64 id) override;
     void cancelAll(); // the owning gateway is going away before this resolver answers
 

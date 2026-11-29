@@ -237,6 +237,8 @@ class PlaybackTest : public QObject
         emit backend.event({token, Kind::SourceExpired}); // already asking
         QCOMPARE(resolver.requests.size(), 2);
         QCOMPARE(resolver.requests[1].query.song.value, "1");
+        QVERIFY(resolver.requests[1].pinned);
+        QCOMPARE(resolver.requests[1].pinned->url, source("1").url);
         resolver.finish(1, source("1"));
         QCOMPARE(backend.refreshes, QList<LoadToken>{token});
         QCOMPARE(player.snapshot().state, PlaybackState::Ready); // playback goes on
@@ -309,11 +311,38 @@ class PlaybackTest : public QObject
         const auto request = resolver.requests.size();
         emit backend.event({token, Kind::SourceExpired});
         QCOMPARE(resolver.requests.size(), request + 1);
+        QVERIFY(resolver.requests[request].pinned);
+        QCOMPARE(resolver.requests[request].pinned->provider, SourceProvider::Bilibili);
+        QCOMPARE(resolver.requests[request].pinned->bili->cid, QString("123"));
         resolver.finish(request, fresh);
         QCOMPARE(backend.refreshes.size(), mutation == 0 ? 1 : 0);
         QCOMPARE(selections.count(), 0);
         QCOMPARE(player.snapshot().token, active);
         QCOMPARE(player.snapshot().provider, SourceProvider::Bilibili);
+    }
+    void retiringPreloadCancelsItsRefreshWithoutStoppingCurrent()
+    {
+        application::SessionCoordinator session;
+        test::FakeStreamResolver resolver;
+        test::FakePlaybackBackend backend;
+        application::PlaybackCoordinator player(session, resolver, backend);
+        const LoadToken first{session.snapshot().token, 1}, next{first.session, 2};
+        QVERIFY(player.start(first, {{"1"}}));
+        resolver.finish(0, source("1"));
+        emit backend.event({first, Kind::Ready});
+        QVERIFY(player.preload(first, next, StreamQuery{{"2"}}));
+        resolver.finish(1, source("2"));
+        emit backend.event({next, Kind::SourceExpired});
+        const auto stops = backend.stops;
+        const auto request = resolver.requests.last().id;
+        QVERIFY(player.preload(first, {}, std::nullopt));
+        QCOMPARE(resolver.canceled.last(), request);
+        QVERIFY(!backend.preloads.last().generation);
+        emit backend.event({next, Kind::Advanced});
+        resolver.finish(2, source("2"));
+        QVERIFY(backend.refreshes.isEmpty());
+        QCOMPARE(backend.stops, stops);
+        QCOMPARE(player.snapshot().token, first);
     }
     void permissionExpiryAndErrorAreBounded()
     {

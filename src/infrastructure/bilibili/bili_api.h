@@ -45,6 +45,8 @@ class BiliApi final : public QObject
     // Resolve `song` to one stream at `preferred`. `preferred` is our own quality setting.
     // Nonzero request id; completion (success or typed failure) is always deferred.
     quint64 resolve(const SongTargetInfo& song, Quality preferred);
+    quint64 refresh(const QString& bvid, const QString& cid, const QString& streamId,
+                    const QString& streamKey);
     void cancel(quint64 id);
 
   signals:
@@ -62,12 +64,14 @@ class BiliApi final : public QObject
         qsizetype candidateIndex = 0;
         QString bvid;
         qint64 cid = 0;
+        QString pinnedId, pinnedKey; // renewal: go straight to playurl for this track
         int durationFilter = 0;
         Stage stage = Stage::Search;
         quint64 httpId = 0;
         std::optional<AudioStream> chosen; // at Stage::Size, the stream awaiting its length
     };
 
+    quint64 begin(Request request);
     void issue(quint64 id);
     void onHttp(quint64 httpId, HttpOutcome outcome);
     void onCookie(quint64 id, HttpOutcome outcome);

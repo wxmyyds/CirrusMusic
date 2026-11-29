@@ -15,7 +15,7 @@ endforeach()
 set(cirrus_fedora_dir "${PROJECT_SOURCE_DIR}/packaging/linux/fedora")
 add_library(cirrus_fedora_eac3 SHARED "${cirrus_fedora_dir}/eac3_bridge.cpp")
 set_target_properties(cirrus_fedora_eac3 PROPERTIES
-    OUTPUT_NAME cirrus_eac3 VERSION 1 SOVERSION 1
+    OUTPUT_NAME cirrus_eac3 VERSION 2 SOVERSION 2
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
     AUTOMOC OFF AUTORCC OFF AUTOUIC OFF
     INSTALL_RPATH "$ORIGIN")
@@ -31,3 +31,7 @@ install(TARGETS cirrus_fedora_eac3 LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
 target_sources(cirrus_media PRIVATE "${cirrus_fedora_dir}/fedora_eac3_codec.cpp")
 target_include_directories(cirrus_media PRIVATE "${cirrus_fedora_dir}")
 target_link_libraries(cirrus_media PRIVATE cirrus_fedora_eac3)
+# Allow the Fedora-only packet regression to link the exact same system demuxer.
+if(BUILD_TESTING)
+    set_property(TARGET PkgConfig::CIRRUS_FFMPEG PROPERTY IMPORTED_GLOBAL TRUE)
+endif()

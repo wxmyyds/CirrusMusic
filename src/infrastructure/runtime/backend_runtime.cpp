@@ -46,8 +46,10 @@ class BackendWorker final : public QObject
 {
     Q_OBJECT
   public:
-    BackendWorker(BackendConfig config, BackendFactories factories)
-        : m_config(std::move(config)), m_factories(std::move(factories))
+    BackendWorker(BackendConfig config, BackendFactories factories,
+                  std::shared_ptr<std::atomic<quint64>> biliCredentialEpoch)
+        : m_config(std::move(config)), m_factories(std::move(factories)),
+          m_biliCredentialEpoch(std::move(biliCredentialEpoch))
     {
     }
 
@@ -67,7 +69,7 @@ class BackendWorker final : public QObject
         }
         m_database = std::make_unique<storage::DatabaseWorker>(
             m_config.databasePath, storage::ListeningStateStore::migrations());
-        if (!m_config.resourceCacheRoot.isEmpty()) {
+        if (!m_config.resourceCacheRoot.isEmpty() || m_config.provideUncachedResources) {
             m_cache = std::make_unique<cache::ResourceCacheWorker>(
                 *m_database, m_config.resourceCacheRoot,
                 [this]() -> std::optional<domain::SessionSnapshot> {
@@ -192,9 +194,7 @@ class BackendWorker final : public QObject
             !m_playback || !m_playback->acceptsLyrics(lyrics->source.token))
             return false;
         const auto source = m_sourceSelections.constFind(lyrics->source.token.generation);
-        return source != m_sourceSelections.cend() && source->token == lyrics->source.token &&
-               source->song == lyrics->source.song && source->provider == lyrics->source.provider &&
-               source->bili == lyrics->source.bili;
+        return source != m_sourceSelections.cend() && *source == lyrics->source;
     }
 
     void cancelRetiredPlaybackLyrics()
@@ -509,7 +509,7 @@ class BackendWorker final : public QObject
   signals:
     void delivered(cirrus::application::BackendEvent event);
     void drained(bool persistenceFailed);
-    void musicDelivered(cirrus::application::MusicDelivery delivery);
+    void musicDelivered(cirrus::application::MusicDelivery delivery, quint64 biliEpoch = 0);
     void playbackDelivered(cirrus::application::PlaybackDelivery delivery);
     void sourceDelivered(cirrus::domain::PlaybackSourceSelection selection);
     void biliAccountDelivered(cirrus::domain::BiliAccountState state);
@@ -693,18 +693,19 @@ class BackendWorker final : public QObject
                                              MusicFailure{MusicError::StaleContext}});
                         return;
                     }
+                    const auto& source = std::get<PlaybackLyricQuery>(command.query).source;
                     const auto* lyrics = std::get_if<domain::SongLyrics>(&result);
                     if (lyrics &&
                         (lyrics->providerNoLyric == true ||
                          lyrics->original.standard.availability == domain::LyricAvailability::Empty)) {
                         log::info(lcPlayback, "lyrics.subtitle_absent",
-                                  {{"song", lyrics->song.value},
-                                   {"token", std::get<PlaybackLyricQuery>(command.query).source.token.generation}});
+                                  {{"song", lyrics->song.value}, {"token", source.token.generation}});
                         requestNeteaseLyrics(command);
                         return;
                     }
-                    emit musicDelivered({command.id, command.generation, command.context,
-                                         std::move(result)});
+                    emit musicDelivered(
+                        {command.id, command.generation, command.context, std::move(result)},
+                        source.biliCredentialEpoch);
                 });
         m_biliAccount = m_factories.biliAccountHttp
                            ? std::make_unique<bilibili::Account>(*m_store, m_factories.biliAccountHttp())
@@ -712,16 +713,30 @@ class BackendWorker final : public QObject
         connect(m_biliAccount.get(), &bilibili::Account::changed, this,
                 &BackendWorker::biliAccountDelivered);
         connect(m_biliAccount.get(), &bilibili::Account::cookieChanged, this, [this] {
+            const auto epoch = ++*m_biliCredentialEpoch;
             const auto cookie = m_biliAccount->cookie();
             m_biliResolver->setCookie(cookie);
             m_biliLyrics->setCookie(cookie);
+            // Renew lyric eligibility for current and preloaded Bilibili selections without
+            // changing the stream or playback generation. Publish it before stale completions
+            // so the listening session retires the old document and queries under the new epoch.
+            for (auto& selection : m_sourceSelections) {
+                if (selection.provider != domain::SourceProvider::Bilibili ||
+                    !m_playback->acceptsLyrics(selection.token))
+                    continue;
+                selection.biliCredentialEpoch = epoch;
+                emit sourceDelivered(selection);
+            }
+            // Also retires NetEase queries already started by old-epoch subtitle absence.
+            cancelRetiredPlaybackLyrics();
         });
-        m_biliAccount->restore();
         m_providerRouter = std::make_unique<ProviderRouter>(*m_streamResolver, *m_biliResolver);
         m_playback =
             std::make_unique<PlaybackCoordinator>(*m_session, *m_providerRouter, *m_player);
         connect(m_playback.get(), &PlaybackCoordinator::sourceSelected, this,
                 [this](domain::PlaybackSourceSelection selection) {
+                    if (selection.provider == domain::SourceProvider::Bilibili)
+                        selection.biliCredentialEpoch = m_biliCredentialEpoch->load();
                     m_sourceSelections.insert(selection.token.generation, selection);
                     emit sourceDelivered(std::move(selection));
                 });
@@ -742,14 +757,17 @@ class BackendWorker final : public QObject
                     if (!m_musicRequests.contains(id))
                         return;
                     const auto command = m_musicRequests.take(id);
-                    if (std::holds_alternative<PlaybackLyricQuery>(command.query)) {
+                    const auto* lyrics = std::get_if<PlaybackLyricQuery>(&command.query);
+                    if (lyrics) {
                         if (!acceptsPlaybackLyrics(command))
                             result = MusicFailure{MusicError::StaleContext};
                         retention = {};
                     }
                     emit musicDelivered(
-                        {command.id, command.generation, context, std::move(result), retention});
+                        {command.id, command.generation, context, std::move(result), retention},
+                        lyrics ? lyrics->source.biliCredentialEpoch : 0);
                 });
+        m_biliAccount->restore();
         connect(m_session.get(), &SessionCoordinator::changed, this,
                 &BackendWorker::publishSession);
         connect(m_service.get(), &QrLoginService::challengeReady, this,
@@ -894,6 +912,7 @@ class BackendWorker final : public QObject
     std::unique_ptr<bilibili::StreamResolver> m_biliResolver;
     std::unique_ptr<bilibili::Lyrics> m_biliLyrics;
     std::unique_ptr<bilibili::Account> m_biliAccount;
+    std::shared_ptr<std::atomic<quint64>> m_biliCredentialEpoch;
     QHash<quint64, MusicCommand> m_biliLyricRequests;
     QHash<quint64, domain::PlaybackSourceSelection> m_sourceSelections;
     std::unique_ptr<ProviderRouter> m_providerRouter;
@@ -911,13 +930,15 @@ BackendRuntime::BackendRuntime(BackendConfig config, BackendFactories factories,
 {
     if (config.persistListeningState)
         m_state = new storage::ListeningStateService(*m_listening, *m_facade, this);
-    if (!config.resourceCacheRoot.isEmpty()) {
+    if (!config.resourceCacheRoot.isEmpty() || config.provideUncachedResources) {
         m_cache = new cache::ResourceCacheService(*m_facade, this);
         m_resourceQueries = new cache::CachedMusicQueryService(*m_facade, *m_cache, this);
     }
     auto* thread = new QThread; // self-deletes after finish; never destroyed while running
     thread->setObjectName(QStringLiteral("backend"));
-    auto* worker = new BackendWorker(std::move(config), std::move(factories));
+    // Epoch zero marks deliveries that do not depend on a Bilibili credential.
+    const auto biliEpoch = std::make_shared<std::atomic<quint64>>(1);
+    auto* worker = new BackendWorker(std::move(config), std::move(factories), biliEpoch);
     worker->moveToThread(thread);
     auto outcome = std::make_shared<std::atomic_bool>(false);
     connect(m_facade, &BackendFacade::startRequested, worker, &BackendWorker::start,
@@ -984,8 +1005,13 @@ BackendRuntime::BackendRuntime(BackendConfig config, BackendFactories factories,
             Qt::QueuedConnection);
     connect(m_facade, &BackendFacade::musicCancelRequested, worker, &BackendWorker::cancelMusic,
             Qt::QueuedConnection);
-    connect(worker, &BackendWorker::musicDelivered, m_facade, &BackendFacade::deliverMusic,
-            Qt::QueuedConnection);
+    connect(worker, &BackendWorker::musicDelivered, m_facade,
+            [facade = m_facade, biliEpoch](MusicDelivery delivery, quint64 epoch) {
+                // A result already queued to this thread can outlive the worker's credential.
+                if (epoch && epoch != biliEpoch->load())
+                    delivery.result = MusicFailure{MusicError::StaleContext};
+                facade->deliverMusic(std::move(delivery));
+            }, Qt::QueuedConnection);
     connect(m_facade, &BackendFacade::listeningReportRequested, worker,
             &BackendWorker::reportListening, Qt::QueuedConnection);
     connect(m_facade, &BackendFacade::listeningReportCancelRequested, worker,

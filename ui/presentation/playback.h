@@ -60,6 +60,7 @@ namespace cirrus::ui
 struct BiliAccountState {
     int status = 0;
     QString name;
+    bool signedIn = false;
 };
 
 struct PlayOrigin {

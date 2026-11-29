@@ -101,6 +101,10 @@ struct LyricVersions {
     LyricTrack standard;
     LyricTrack enhanced; // may still be line-timed or absent; never synthesized from standard
 };
+struct BiliSubtitleId {
+    QString bvid;
+    QString cid;
+};
 struct SongLyrics {
     SongId song;
     LyricVersions original;
@@ -108,6 +112,9 @@ struct SongLyrics {
     LyricVersions romanization;
     std::optional<bool> providerNoLyric;
     std::optional<bool> instrumental; // only explicit pureMusic, not an empty lyric array
+    // Actual document, not the selected audio provider. The NetEase cache stores only
+    // NetEase documents, including when they are used after confirmed subtitle absence.
+    std::optional<BiliSubtitleId> biliSubtitle;
 };
 
 } // namespace cirrus::domain

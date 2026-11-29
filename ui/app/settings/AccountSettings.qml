@@ -40,13 +40,26 @@ SettingsGroup {
         }
     }
     SettingRow {
-        text: App.player.biliStatus === 1 ? App.player.biliAccountName
-              : App.player.biliStatus === 2 ? qsTr("正在读取或校验")
-              : App.player.biliStatus === 3 ? qsTr("Cookie 格式无效")
-              : App.player.biliStatus === 4 ? qsTr("网络校验失败")
-              : App.player.biliStatus === 5 ? qsTr("系统密钥环不可用，未保存更改")
-              : qsTr("未登录")
-        supportingText: qsTr("Bilibili账号")
+        readonly property string credentialStatus: {
+            switch (App.player.biliStatus) {
+            case 2:
+                return qsTr("正在读取或校验");
+            case 3:
+                return qsTr("Cookie 格式无效");
+            case 4:
+                return qsTr("无法完成凭证校验");
+            case 5:
+                return qsTr("无法完成系统密钥环操作");
+            case 6:
+                return App.player.biliSignedIn ? qsTr("新 Cookie 已失效，仍使用原登录凭证")
+                                               : qsTr("Cookie 已失效或未登录");
+            default:
+                return "";
+            }
+        }
+        text: App.player.biliSignedIn ? (App.player.biliAccountName || qsTr("已登录"))
+              : credentialStatus || qsTr("未登录")
+        supportingText: App.player.biliSignedIn && credentialStatus ? credentialStatus : qsTr("Bilibili账号")
         focusPolicy: Qt.NoFocus
         hoverEnabled: false
         leading: Component {
@@ -59,27 +72,26 @@ SettingsGroup {
         }
         trailing: Component {
             Button {
-                variant: App.player.biliStatus === 1 ? Md.Outlined : Md.Filled
-                glyph: App.player.biliStatus === 1 ? Symbols.logout : Symbols.login
-                text: App.player.biliStatus === 1 ? qsTr("退出登录") : qsTr("登录")
+                variant: App.player.biliSignedIn ? Md.Outlined : Md.Filled
+                glyph: App.player.biliSignedIn ? Symbols.logout : Symbols.login
+                text: App.player.biliSignedIn ? qsTr("退出登录") : qsTr("登录")
                 enabled: App.player.biliStatus !== 2
-                onClicked: App.player.biliStatus === 1 ? clearCookieDialog.open() : cookieDialog.open()
+                onClicked: App.player.biliSignedIn ? clearCookieDialog.open() : cookieDialog.open()
             }
         }
     }
     ActionSetting {
-        // A failed validation does not establish whether a saved Cookie remains.
-        shown: App.player.biliStatus !== 1
+        // A failed validation/removal can leave an inactive Cookie in the keyring.
         text: qsTr("Bilibili 登录凭证")
-        actionText: qsTr("清除凭证")
+        actionText: App.player.biliSignedIn ? qsTr("更新凭证") : qsTr("清除凭证")
         actionEnabled: App.player.biliStatus !== 2
-        onTriggered: clearCookieDialog.open()
+        onTriggered: App.player.biliSignedIn ? cookieDialog.open() : clearCookieDialog.open()
     }
     Dialog {
         id: cookieDialog
         title: qsTr("粘贴 Bilibili Cookie")
         supportingText: qsTr("Cookie 等同登录凭证，请勿分享。只保存在系统密钥环，不保存到普通设置。")
-        acceptText: qsTr("保存并校验")
+        acceptText: qsTr("校验并保存")
         rejectText: qsTr("取消")
         acceptEnabled: App.player.biliStatus !== 2 && cookieInput.text.trim().length > 0
         initialFocusItem: cookieInput

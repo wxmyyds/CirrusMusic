@@ -109,6 +109,15 @@ Lyrics::Lyrics(std::unique_ptr<QNetworkAccessManager> manager, QObject* parent)
     connect(m_http.get(), &HttpClient::completed, this, &Lyrics::received);
 }
 
+void Lyrics::setCookie(QByteArray cookie)
+{
+    if (cookie == m_cookie)
+        return;
+    m_cookie = std::move(cookie);
+    for (const auto id : m_pending.keys())
+        cancel(id);
+}
+
 quint64 Lyrics::request(PlaybackSourceSelection source)
 {
     if (m_pending.size() >= 16)
@@ -162,6 +171,7 @@ void Lyrics::received(quint64 httpId, HttpOutcome outcome)
     if (it->subtitle) {
         SongLyrics lyrics;
         lyrics.song = it->source.song;
+        lyrics.biliSubtitle = BiliSubtitleId{it->source.bili->bvid, it->source.bili->cid};
         lyrics.original.standard = subtitleTrack(root);
         if (lyrics.original.standard.availability == LyricAvailability::Malformed)
             finish(id, MusicFailure{MusicError::InvalidResponse});

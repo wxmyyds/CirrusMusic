@@ -30,17 +30,6 @@ constexpr int kTimeoutMs = 15 * 1000;
 // The installer's download is aborted after this long without a byte.
 constexpr int kDownloadStallMs = 30 * 1000;
 
-updates::WindowsArchitecture buildWindowsArchitecture()
-{
-    // Select for this executable's build, including x64 apps under ARM emulation.
-    const QString cpu = QSysInfo::buildCpuArchitecture();
-    if (cpu == QLatin1String("x86_64"))
-        return updates::WindowsArchitecture::X86_64;
-    if (cpu == QLatin1String("arm64"))
-        return updates::WindowsArchitecture::Arm64;
-    return updates::WindowsArchitecture::Unknown;
-}
-
 const char* outcomeName(UpdateCheck::Status status)
 {
     switch (status) {
@@ -73,29 +62,48 @@ qint64 UpdateCheck::lastCheck() const
     return std::max<qint64>(0, m_settings->updatesLastCheck());
 }
 
-bool UpdateCheck::canCheckAutomatically() const { return m_install != Development; }
+bool UpdateCheck::canCheckAutomatically() const
+{
+    return m_install != updates::Install::Development;
+}
 
 void UpdateCheck::setPackage(const QString& package)
 {
-    if (package == QLatin1String("linux")) {
-        // The deb and the AppImage share one build; the AppImage runtime sets APPIMAGE.
-        m_install = qEnvironmentVariableIsSet("APPIMAGE") ? AppImage : Deb;
-    } else if (package == QLatin1String("windows")) {
-        // The installer and the zip share one build; Inno Setup leaves its uninstaller.
-        const QDir dir(QCoreApplication::applicationDirPath());
-        m_install = QFileInfo::exists(dir.filePath(QStringLiteral("unins000.exe"))) ? WindowsSetup
-                                                                                    : WindowsZip;
-        // An installer left from an earlier update (or one never run) is not kept.
-        if (m_install == WindowsSetup)
-            removeDownloads();
-    } else if (package == QLatin1String("macos")) {
-        m_install = MacDmg;
-    } else if (package == QLatin1String("aur")) {
-        m_install = Aur;
-    } else {
-        m_install = Development;
-    }
+    // Inno Setup leaves an uninstaller next to the application.
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    const bool uninstaller = package == QLatin1String("windows") &&
+                             QFileInfo::exists(appDir.filePath(QStringLiteral("unins000.exe")));
+    m_install = updates::installForPackage(package, uninstaller);
+    if (m_install == updates::Install::WindowsSetup)
+        removeDownloads();
     schedule();
+}
+
+QString UpdateCheck::installHint() const
+{
+    if (canInstall())
+        return tr("下载完成后安装并重启 Cirrus，设置和数据会保留");
+    const QString& name = m_release.packageName;
+    if (name.isEmpty())
+        return tr("在发布页查看可用安装包");
+    switch (m_install) {
+    case updates::Install::Arch:
+        return tr("如果通过 cpkg 安装，请用 cpkg -Syu 更新；否则下载 %1 并用 pacman -U 安装")
+            .arg(name);
+    case updates::Install::Deb:
+        return tr("下载安装包后运行 sudo apt install ./%1").arg(name);
+    case updates::Install::Fedora:
+        return tr("下载安装包后运行 sudo dnf install ./%1").arg(name);
+    case updates::Install::WindowsSetup:
+        return tr("下载并运行 %1，设置和数据会保留").arg(name);
+    case updates::Install::WindowsZip:
+        return tr("下载 %1，解压后替换现在的文件夹").arg(name);
+    case updates::Install::MacDmg:
+        return tr("下载 %1，把 Cirrus 拖进“应用程序”替换旧版").arg(name);
+    case updates::Install::Development:
+        break;
+    }
+    return tr("在发布页查看可用安装包");
 }
 
 void UpdateCheck::schedule()
@@ -145,8 +153,9 @@ void UpdateCheck::finish(QNetworkReply* reply, bool manual)
     Status status = Failed;
     Failure failure = NoFailure;
     if (httpStatus == 200) {
-        if (const auto release =
-                updates::parseRelease(reply->readAll(), buildWindowsArchitecture())) {
+        // Select for this executable's build, even when running under emulation.
+        const auto architecture = updates::architectureForBuild(QSysInfo::buildCpuArchitecture());
+        if (const auto release = updates::parseRelease(reply->readAll(), m_install, architecture)) {
             // A download of another version is no longer wanted.
             if (release->version != m_release.version && m_download != NoDownload) {
                 cancelDownload();
@@ -212,7 +221,7 @@ bool UpdateCheck::openRelease() const
 
 bool UpdateCheck::canInstall() const
 {
-    return m_install == WindowsSetup && m_release.installer &&
+    return m_install == updates::Install::WindowsSetup && m_release.installer &&
            updates::isNewer(m_release.version, QCoreApplication::applicationVersion());
 }
 

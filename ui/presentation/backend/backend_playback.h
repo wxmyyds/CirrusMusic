@@ -113,17 +113,23 @@ class BackendPlayback : public QObject, public PlaybackSource
     // current one (past the last: a new one); false when the queue is not one.
     bool resumeRestoredFm(int step);
     // Where the queue is, per account, for the next start (`stopped`: now, not throttled).
-    void savePosition(const PlaybackSnapshot& state, qint64 now, bool stopped);
+    void savePosition(const PlaybackSnapshot& state, const QString& timeline, qint64 now,
+                      bool stopped);
     struct Saved {
-        qint64 songMs = 0; // on the song's clock
+        QString timeline;
+        qint64 songMs = 0; // on the source's clock
         qint64 durationMs = -1;
         qint64 previewStartMs = -1;
     };
     [[nodiscard]] std::optional<Saved> saved(const QString& songKey) const;
     [[nodiscard]] bool showingKept() const;
     void replay(int index);
-    // After replay(): to where it was, once the song can seek.
-    void seekWhereKept(const QString& key, const domain::PlaybackSnapshot& play);
+    [[nodiscard]] QString selectedTimeline(const domain::PlaybackSnapshot& play) const;
+    // After replay()/playRestored(): seek once and retain the goal until it takes effect.
+    void seekWhereKept(const QString& key, const QString& timeline,
+                       const domain::PlaybackSnapshot& play);
+    void dispatchKeptSeek(domain::LoadToken token);
+    void rememberSeek(const QString& key, const QString& timeline, qint64 songMs);
     // Signed in or a guest, not in the middle of a change.
     [[nodiscard]] bool settled() const;
     [[nodiscard]] bool canResume() const;
@@ -136,7 +142,7 @@ class BackendPlayback : public QObject, public PlaybackSource
         QStringList keys; // play order; empty when the queue was emptied
         int index = -1;
         SongInfo current;
-        playback::Provider provider = playback::Netease;
+        QString timeline;
         qint64 songPositionMs = 0; // on the song's clock (a preview's start added)
         qint64 durationMs = -1;
         qint64 previewStartMs = -1;
@@ -149,7 +155,7 @@ class BackendPlayback : public QObject, public PlaybackSource
     void applyTransition();
     // `voices` (per key, or none): which keys are podcast voices (in m_voices or
     // KnownVoices).
-    void startQueue(const QStringList& keys, int index, const QList<PlayOrigin>& origins,
+    bool startQueue(const QStringList& keys, int index, const QList<PlayOrigin>& origins,
                     const QList<bool>& voices = {});
     // The details of the voices in the queue, per account, for the next start.
     void loadVoices();
@@ -201,6 +207,7 @@ class BackendPlayback : public QObject, public PlaybackSource
     PlaybackSnapshot m_state;
     QList<QUuid> m_entries; // the snapshot's queue as entry ids (Queue mode)
     domain::LoadToken m_load;
+    QString m_timeline; // source of m_state, kept even if the facade has retired its selection
     quint64 m_positionRevision = 0;
     // Details of songs that played, by key; reset when it grows large.
     QHash<QString, SongInfo> m_details;
@@ -230,12 +237,24 @@ class BackendPlayback : public QObject, public PlaybackSource
     bool m_started = false;    // something played or a queue came back (startup is over)
     QString m_positionAccount; // whose position savePosition() writes
     QString m_savedKey;
+    QString m_savedTimeline;
     playback::Status m_savedStatus = playback::Empty;
     qint64 m_savedAt = 0;
     QTimer m_resume;
     std::optional<Kept> m_kept;
-    QString m_seekKey; // replay()'s song and where on its clock
-    qint64 m_seekSongMs = 0;
+    struct PendingSeek {
+        domain::LoadToken token;
+        QString key;
+        QString timeline;
+        qint64 songMs; // saved position until either restore or a manual seek takes effect
+        bool dispatchScheduled = false; // already queued or attempted on this load
+        struct Dispatched {
+            qint64 targetMs; // requested on the loaded media's clock
+            quint64 seekRevision; // last confirmation observed, not the position revision
+        };
+        std::optional<Dispatched> dispatched;
+    };
+    std::optional<PendingSeek> m_pendingSeek;
 };
 
 // Playback lyrics come from the selected load's session document; Bilibili subtitle
@@ -247,9 +266,14 @@ class BackendLyrics : public QObject, public LyricsSource
     ~BackendLyrics() override;
 
     Request lyrics(const QString& songKey, Reply<SongLyrics> reply) override;
+    Request retryLyrics(const QString& songKey, quint64 generation, Reply<SongLyrics> reply) override;
+    void setLyricOffset(quint64 generation, const QString& documentKey, qint64 offset) override;
+    void onPlaybackLyricsReload(QObject* receiver, std::function<void(quint64)> reload) override;
 
   private:
     struct Job;
+    Request request(const QString& songKey, std::optional<quint64> retryGeneration,
+                    Reply<SongLyrics> reply);
     void sessionLyrics();
     bool routePlayback(const std::shared_ptr<Job>& job);
     // The cache first, then the service.

@@ -2,6 +2,7 @@
 #include "cover_fetcher.h"
 #include <deque>
 #include <functional>
+#include <memory>
 
 namespace cirrus::cache
 {
@@ -17,7 +18,7 @@ class ResourceCacheWorker final : public QObject
     void contextChanged();
     void close();
     bool idle() const;
-    bool writeFailed() const { return m_store.writeFailed(); }
+    bool writeFailed() const { return m_store && m_store->writeFailed(); }
   signals:
     void completed(cirrus::domain::CacheResult result);
     void drained();
@@ -31,7 +32,7 @@ class ResourceCacheWorker final : public QObject
     // Downloads the cover, or queues it while the fetcher is full.
     void fetch(const CacheJob& job);
     void nextFetch();
-    ResourceCacheStore m_store;
+    std::unique_ptr<ResourceCacheStore> m_store;
     CoverFetcher m_fetcher;
     Context m_context;
     QHash<quint64, CacheJob> m_jobs;

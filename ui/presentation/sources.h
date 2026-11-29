@@ -228,6 +228,11 @@ class LyricsSource
   public:
     virtual ~LyricsSource() = default;
     virtual Request lyrics(const QString& songKey, Reply<SongLyrics> reply) = 0;
+    virtual Request retryLyrics(const QString& songKey, quint64 generation,
+                                Reply<SongLyrics> reply) = 0;
+    virtual void setLyricOffset(quint64, const QString&, qint64) {}
+    // A selected load can acquire a new document without changing song or provider.
+    virtual void onPlaybackLyricsReload(QObject*, std::function<void(quint64)>) {}
 };
 
 // Account state, QR and phone/email sign-in. Like PlaybackSource: intents, then

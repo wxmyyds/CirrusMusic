@@ -97,6 +97,13 @@ add_test(NAME backend_runtime COMMAND tst_backend_runtime)
 # past 30 s on the macOS runner (three cores, four tests at a time).
 set_tests_properties(backend_runtime PROPERTIES TIMEOUT 90)
 
+qt_add_executable(tst_song_swap unit/song_swap_test.cpp)
+target_link_libraries(tst_song_swap PRIVATE
+    Qt6::Test Qt6::Quick cirrus_presentation cirrus_presentationplugin
+    cirrus_ui_themeplugin cirrus_ui_controlsplugin cirrus_ui_componentsplugin m3shapesplugin)
+add_test(NAME song_swap COMMAND tst_song_swap)
+set_tests_properties(song_swap PROPERTIES TIMEOUT 15)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     qt_add_executable(tst_mpris unit/mpris_test.cpp

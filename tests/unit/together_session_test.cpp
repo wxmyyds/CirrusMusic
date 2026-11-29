@@ -64,9 +64,16 @@ struct Harness {
                 return *i;
         return {};
     }
+    std::optional<PlaybackCommand> latestSeek() const
+    {
+        for (auto i = commands.crbegin(); i != commands.crend(); ++i)
+            if (i->action == PlaybackAction::Seek)
+                return *i;
+        return std::nullopt;
+    }
     // Publishes the player's state for the load playing now.
     void publish(PlaybackState state, qint64 position = 0, quint64 seeks = 0,
-                 SourceProvider provider = SourceProvider::Netease)
+                 SourceProvider provider = SourceProvider::Netease, bool seekable = true)
     {
         const auto c = latestPlay();
         PlaybackSnapshot s;
@@ -76,10 +83,20 @@ struct Harness {
         s.intent = c.intent;
         s.positionMs = position;
         s.durationMs = 300000;
-        s.seekable = true;
+        s.seekable = seekable;
         s.seekRevision = seeks;
         s.provider = provider;
         facade.deliverPlayback({c.generation, s});
+    }
+    // Like PlaybackCoordinator, confirm a seek on the current load with the next revision.
+    void confirmSeek(PlaybackState state, qint64 position)
+    {
+        const auto before = player.playback();
+        const auto seek = latestSeek();
+        QVERIFY(seek);
+        QCOMPARE(seek->token, before.token);
+        QCOMPARE(seek->positionMs, position);
+        publish(state, position, before.seekRevision + 1);
     }
     int count(TogetherKind kind) const
     {
@@ -161,11 +178,8 @@ struct Harness {
         p.trigger = TogetherTrigger::Manual;
         return p;
     }
-    // Creates a room from the queue 1, 2, 3 playing 2; ends active.
-    void createActive()
+    void createFromLocalQueue()
     {
-        QVERIFY(player.replaceQueue({{"1"}, {"2"}, {"3"}}, 1));
-        publish(PlaybackState::Playing, 5000);
         QVERIFY(together.canCreate());
         QVERIFY(together.create());
         auto r = ok();
@@ -175,14 +189,22 @@ struct Harness {
         r.resultType = QStringLiteral("NEW_ROOM");
         r.room = room();
         reply(take(TogetherKind::Create), r);
+    }
+    // Creates a room from the queue 1, 2, 3 playing 2; ends active.
+    void createActive()
+    {
+        QVERIFY(player.replaceQueue({{"1"}, {"2"}, {"3"}}, 1));
+        publish(PlaybackState::Playing, 5000);
+        createFromLocalQueue();
         const auto q = take(TogetherKind::ReplaceQueue);
         const auto& a = std::get<TogetherReplaceQueue>(q.request.action);
         QCOMPARE(a.list.display, (QList<SongId>{{"1"}, {"2"}, {"3"}}));
         QCOMPARE(a.list.anchor.value, "2");
         QCOMPARE(a.list.anchorPosition, 1);
         QCOMPARE(a.versions, (QList<TogetherVersion>{{kMe, 0}}));
-        publish(PlaybackState::Playing, 5000);
         reply(q, ok());
+        publish(PlaybackState::Playing, 0);
+        confirmSeek(PlaybackState::Playing, 5000);
         const auto play = take(TogetherKind::Play);
         const auto& p = std::get<TogetherPlay>(play.request.action);
         QCOMPARE(p.action, TogetherPlayAction::Play);
@@ -296,6 +318,86 @@ class TogetherSessionTest : public QObject
             QCOMPARE(h.together.state(), TogetherSession::State::Active);
         }
     }
+    void retiringBilibiliPreloadDoesNotEndRoomUnlessPromoted_data()
+    {
+        QTest::addColumn<bool>("promote");
+        QTest::addColumn<bool>("joined");
+        QTest::newRow("retirement-acknowledged") << false << false;
+        QTest::newRow("advanced-before-joining") << true << false;
+        QTest::newRow("advanced-after-joining") << true << true;
+    }
+    void retiringBilibiliPreloadDoesNotEndRoomUnlessPromoted()
+    {
+        QFETCH(bool, promote);
+        QFETCH(bool, joined);
+        Harness h;
+        QSignalSpy ended(&h.together, &TogetherSession::ended);
+        h.facade.setAllowBiliSource(true);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}));
+        h.publish(PlaybackState::Playing);
+        const auto current = h.player.playback().token;
+        const auto preload = h.commands.constLast();
+        QCOMPARE(preload.action, PlaybackAction::Preload);
+        QVERIFY(preload.query.allowBiliSource);
+        QVERIFY(preload.next.generation);
+
+        QVERIFY(h.together.join({kRoom, kFriend}));
+        QVERIFY(h.facade.retiringPreload());
+        const auto retirement = h.commands.constLast();
+        QCOMPARE(retirement.action, PlaybackAction::Preload);
+        QVERIFY(retirement.query.song.value.isEmpty());
+        h.facade.deliverPlaybackSource(
+            {preload.next, preload.query.song, SourceProvider::Bilibili,
+             BiliStreamMeta{"BV1testpage", "456", "30280", {}}});
+        QVERIFY(h.facade.playbackSource(preload.next.generation));
+        QCOMPARE(h.player.playback().token, current);
+        QCOMPARE(h.player.playback().provider, SourceProvider::Netease);
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        QVERIFY(ended.isEmpty());
+
+        const auto acceptInvite = [&] {
+            auto result = Harness::ok();
+            result.joinable = true;
+            h.reply(h.take(TogetherKind::Check), result);
+            result = Harness::ok();
+            result.room = Harness::room({kFriend, kMe});
+            result.room->creatorId = kFriend;
+            h.reply(h.take(TogetherKind::Join), result);
+        };
+        if (promote) {
+            if (joined)
+                acceptInvite();
+            QVERIFY(h.facade.retiringPreload());
+            PlaybackSnapshot next;
+            next.token = preload.next;
+            next.song = preload.query.song;
+            next.state = PlaybackState::Playing;
+            next.provider = SourceProvider::Bilibili;
+            h.facade.deliverPlayback({preload.generation, next});
+            QCOMPARE(h.player.playback().token, preload.next);
+            QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+            QCOMPARE(ended.size(), 1);
+            QCOMPARE(ended[0][0].value<TogetherSession::Reason>(),
+                     TogetherSession::Reason::UnsupportedSource);
+            QCOMPARE(h.count(TogetherKind::End), joined ? 1 : 0);
+            return;
+        }
+
+        BackendEvent ack;
+        ack.kind = BackendEvent::Kind::Acknowledged;
+        ack.commandId = retirement.id;
+        ack.accepted = true;
+        h.facade.deliver(ack);
+        QVERIFY(!h.facade.retiringPreload());
+        QVERIFY(!h.facade.playbackSource(preload.next.generation));
+        QCOMPARE(h.player.playback().token, current);
+        acceptInvite();
+        h.reply(h.take(TogetherKind::Queue), Harness::list({{"1"}, {"2"}}, {{kMe, 0}}));
+        QCOMPARE(h.together.state(), TogetherSession::State::Active);
+        QVERIFY(!h.latestPlay().query.allowBiliSource);
+        QVERIFY(ended.isEmpty());
+        QCOMPARE(h.count(TogetherKind::End), 0);
+    }
     void failedOrCanceledRoomReloadNeverPublishesTheQueue()
     {
         Harness h;
@@ -382,6 +484,198 @@ class TogetherSessionTest : public QObject
         QVERIFY(link.contains(u"inviterId=100"));
         QVERIFY(link.contains(u"songId=2"));
     }
+    void createsAtRestoredProgress_data()
+    {
+        QTest::addColumn<bool>("queueFirst");
+        QTest::addColumn<bool>("playing");
+        QTest::newRow("queue-first-playing") << true << true;
+        QTest::newRow("restore-first-playing") << false << true;
+        QTest::newRow("queue-first-paused") << true << false;
+        QTest::newRow("restore-first-paused") << false << false;
+    }
+    void createsAtRestoredProgress()
+    {
+        QFETCH(bool, queueFirst);
+        QFETCH(bool, playing);
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}, 1));
+        if (!playing)
+            QVERIFY(h.player.pause());
+        const auto state = playing ? PlaybackState::Playing : PlaybackState::Paused;
+        h.publish(state, 45000);
+        const auto oldLoad = h.latestPlay().token;
+        h.createFromLocalQueue();
+        const auto queue = h.take(TogetherKind::ReplaceQueue);
+        const auto newLoad = h.latestPlay().token;
+        QVERIFY(newLoad != oldLoad);
+        QCOMPARE(h.player.playback().intent,
+                 playing ? TransportIntent::Play : TransportIntent::Pause);
+
+        if (queueFirst)
+            h.reply(queue, Harness::ok());
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        h.clock += 1000;
+        const qint64 progress = playing ? 46000 : 45000;
+        h.publish(PlaybackState::Ready, 0, 0, SourceProvider::Netease, false);
+        const auto seekCount = [&] {
+            return std::count_if(h.commands.cbegin(), h.commands.cend(), [](const auto& c) {
+                return c.action == PlaybackAction::Seek;
+            });
+        };
+        QCOMPARE(seekCount(), 0);
+        h.publish(state, 0);
+        QCOMPARE(seekCount(), 1);
+        const auto seek = h.latestSeek();
+        QVERIFY(seek);
+        QCOMPARE(seek->token, newLoad);
+        QCOMPARE(seek->positionMs, progress);
+        h.publish(state, 100); // position tick: not a seek confirmation
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        h.publish(state, 100, 1); // e.g. a device restart at an unrelated position
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+
+        h.publish(state, progress, 2);
+        if (!queueFirst) {
+            QCOMPARE(h.count(TogetherKind::Play), 0);
+            QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+            h.reply(queue, Harness::ok());
+        }
+        const auto first = h.take(TogetherKind::Play);
+        const auto& play = std::get<TogetherPlay>(first.request.action);
+        QCOMPARE(play.action, playing ? TogetherPlayAction::Play : TogetherPlayAction::Pause);
+        QCOMPARE(play.status, playing ? TogetherPlayStatus::Play : TogetherPlayStatus::Pause);
+        QCOMPARE(play.target.value, "2");
+        QCOMPARE(play.progressMs, progress);
+        QCOMPARE(h.together.state(), TogetherSession::State::Active);
+        const auto beat = h.take(TogetherKind::Heartbeat);
+        const auto& heartbeat = std::get<TogetherHeartbeat>(beat.request.action);
+        QCOMPARE(heartbeat.status, play.status);
+        QCOMPARE(heartbeat.progressMs, progress);
+        QCOMPARE(h.count(TogetherKind::Play), 1);
+        QCOMPARE(seekCount(), 1);
+    }
+    void explicitSeekSupersedesCreationRestore_data()
+    {
+        QTest::addColumn<bool>("restorationSubmitted");
+        QTest::addColumn<qint64>("manualTarget");
+        QTest::newRow("before-restoration") << false << qint64(90000);
+        QTest::newRow("superseding-position") << true << qint64(90000);
+        QTest::newRow("same-position") << true << qint64(45000);
+    }
+    void explicitSeekSupersedesCreationRestore()
+    {
+        QFETCH(bool, restorationSubmitted);
+        QFETCH(qint64, manualTarget);
+        Harness h;
+        QSignalSpy ended(&h.together, &TogetherSession::ended);
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing, 45000);
+        h.createFromLocalQueue();
+        h.reply(h.take(TogetherKind::ReplaceQueue), Harness::ok());
+        if (restorationSubmitted) {
+            h.publish(PlaybackState::Playing);
+            QVERIFY(h.latestSeek());
+            QCOMPARE(h.latestSeek()->positionMs, 45000);
+        } else {
+            QVERIFY(!h.latestSeek());
+        }
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        QVERIFY(h.player.seek(manualTarget));
+        QVERIFY(h.latestSeek());
+        QCOMPARE(h.latestSeek()->token, h.player.playback().token);
+        QCOMPARE(h.latestSeek()->positionMs, manualTarget);
+        h.publish(PlaybackState::Playing, manualTarget, 1);
+        QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+        QCOMPARE(ended.size(), 1);
+        QCOMPARE(ended[0][0].value<TogetherSession::Reason>(), TogetherSession::Reason::Failed);
+        QCOMPARE(h.count(TogetherKind::End), 1);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.count(TogetherKind::Heartbeat), 0);
+    }
+    void cancelsCreationBeforeRestoredProgress()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing, 45000);
+        h.createFromLocalQueue();
+        const auto queue = h.take(TogetherKind::ReplaceQueue);
+        h.publish(PlaybackState::Playing); // restoration seek is in flight
+        QVERIFY(h.latestSeek());
+        h.together.leave();
+        QCOMPARE(h.together.state(), TogetherSession::State::Leaving);
+        h.reply(queue, Harness::ok());
+        h.publish(PlaybackState::Playing, 45000, 1);
+        QCOMPARE(h.together.state(), TogetherSession::State::Leaving);
+        h.reply(h.take(TogetherKind::End), Harness::ok());
+        QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.count(TogetherKind::Heartbeat), 0);
+    }
+    void staleCreationLoadCannotPublishProgress()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing, 45000);
+        h.createFromLocalQueue();
+        h.reply(h.take(TogetherKind::ReplaceQueue), Harness::ok());
+        const auto old = h.latestPlay();
+        h.publish(PlaybackState::Playing); // restoration seek is in flight
+        QVERIFY(h.latestSeek());
+        QVERIFY(h.player.replaceQueue({{"1"}})); // same song, different load
+        QVERIFY(h.latestPlay().token != old.token);
+        PlaybackSnapshot late;
+        late.token = old.token;
+        late.song = old.query.song;
+        late.state = PlaybackState::Playing;
+        late.seekRevision = 1;
+        late.positionMs = 45000;
+        h.facade.deliverPlayback({old.generation, late});
+        h.publish(PlaybackState::Playing, 1000);
+        QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+        QCOMPARE(h.count(TogetherKind::End), 1);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.count(TogetherKind::Heartbeat), 0);
+    }
+    void createsAtZeroWithoutWaitingForASeekConfirmation()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        QVERIFY(h.player.pause());
+        h.publish(PlaybackState::Paused);
+        h.createFromLocalQueue();
+        h.reply(h.take(TogetherKind::ReplaceQueue), Harness::ok());
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        h.publish(PlaybackState::Paused);
+        QVERIFY(!h.latestSeek());
+        const auto first = h.take(TogetherKind::Play);
+        const auto& play = std::get<TogetherPlay>(first.request.action);
+        QCOMPARE(play.status, TogetherPlayStatus::Pause);
+        QCOMPARE(play.progressMs, 0);
+        QCOMPARE(h.together.state(), TogetherSession::State::Active);
+    }
+    void creationTimesOutWaitingForARestore()
+    {
+        Harness h;
+        TogetherSession::Timing timing;
+        timing.initialMs = 20;
+        h.together.setTiming(timing);
+        QSignalSpy ended(&h.together, &TogetherSession::ended);
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing, 45000);
+        h.createFromLocalQueue();
+        h.reply(h.take(TogetherKind::ReplaceQueue), Harness::ok());
+        h.publish(PlaybackState::Playing); // accepts the seek command, but never confirms it
+        QVERIFY(h.latestSeek());
+        QTRY_COMPARE(h.together.state(), TogetherSession::State::Idle);
+        QCOMPARE(ended.size(), 1);
+        QCOMPARE(ended[0][0].value<TogetherSession::Reason>(), TogetherSession::Reason::Failed);
+        h.publish(PlaybackState::Playing, 45000, 1);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.count(TogetherKind::Heartbeat), 0);
+    }
     void cannotCreateWithoutQueueOrAccount()
     {
         Harness h;
@@ -427,14 +721,18 @@ class TogetherSessionTest : public QObject
                         return c.action == PlaybackAction::Seek;
                     }) == seeks + 1);
         const int plays = h.count(TogetherKind::Play);
-        h.publish(PlaybackState::Playing, 90000, 1); // the seek shows
+        h.confirmSeek(PlaybackState::Playing, 90000);
         QTest::qWait(50);
         QCOMPARE(h.count(TogetherKind::Play), plays);
         // A seek of the user's own afterwards is reported.
         QVERIFY(h.player.seek(120000));
-        h.publish(PlaybackState::Playing, 120000, 2);
+        h.confirmSeek(PlaybackState::Playing, 120000);
         const auto c = h.take(TogetherKind::Play);
-        QCOMPARE(std::get<TogetherPlay>(c.request.action).action, TogetherPlayAction::Progress);
+        const auto* play = std::get_if<TogetherPlay>(&c.request.action);
+        QVERIFY2(play, "Expected a Progress report for the local seek");
+        QCOMPARE(play->action, TogetherPlayAction::Progress);
+        QCOMPARE(play->progressMs, 120000);
+        QCOMPARE(h.count(TogetherKind::Play), plays + 1);
     }
     void ignoresOwnCommands()
     {
