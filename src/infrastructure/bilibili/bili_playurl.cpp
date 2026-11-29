@@ -48,8 +48,9 @@ std::optional<AudioStream> dashItem(const QJsonObject& object)
                           ? text(object, "mimeType")
                           : text(object, "mime_type");
     stream.codecs = text(object, "codecs");
-    stream.bitrateKbps = int(std::clamp<qint64>(
-        object.value(QStringLiteral("bandwidth")).toInteger() / 1000, 0, 2147483647));
+    stream.dashBandwidthBps =
+        std::max<qint64>(0, object.value(QStringLiteral("bandwidth")).toInteger());
+    stream.bitrateKbps = int(std::min<qint64>(stream.dashBandwidthBps / 1000, 2147483647));
     stream.candidates = prioritize(baseUrl, backups);
     stream.url = stream.candidates.isEmpty() ? baseUrl : stream.candidates.first();
     stream.size = std::max<qint64>(0, object.value(QStringLiteral("size")).toInteger());

@@ -1,5 +1,4 @@
 #include "infrastructure/bilibili/bili_stream_resolver.h"
-#include "infrastructure/bilibili/bili_quality.h"
 #include "../support/synthetic_bilibili.h"
 
 #include <QSignalSpy>
@@ -25,6 +24,19 @@ class Catalog final : public IMusicGateway
         emit completed(id, {}, MusicFailure{MusicError::Canceled});
     }
 };
+
+const QByteArray kIdlessDash =
+    "{\"baseUrl\":\"https://cn.bilivideo.com/dash.mp4?deadline=1\",\"bandwidth\":192000,"
+    "\"mimeType\":\"audio/mp4\",\"codecs\":\"mp4a.40.2\",\"size\":4800000}";
+const QByteArray kProgressive =
+    "{\"url\":\"https://cn.bilivideo.com/progressive.mp4?deadline=1\",\"length\":200000,"
+    "\"size\":4800000}";
+
+QByteArray playUrl(const QByteArray& audio, const QByteArray& progressive = {})
+{
+    return "{\"code\":0,\"data\":{\"dash\":{\"audio\":[" + audio + "]},\"durl\":[" +
+           progressive + "]}}";
+}
 
 SongDetails details()
 {
@@ -110,6 +122,12 @@ class BiliResolverTest : public QObject
         pinned.provider = SourceProvider::Bilibili;
         pinned.bili = BiliStreamMeta{"BV1testpage", "1234", "30280", {}};
         pinned.identity = StreamKey{"bili-auto-BV1testpage-1234-id-30280"};
+        auto mismatched = pinned;
+        mismatched.provider = SourceProvider::Netease;
+        QCOMPARE(resolver.refresh(context, {{"1"}}, mismatched), quint64(0));
+        mismatched = pinned;
+        mismatched.bili->cid = QStringLiteral("01234");
+        QCOMPARE(resolver.refresh(context, {{"1"}}, mismatched), quint64(0));
         QVERIFY(resolver.refresh(context, {{"1"}, AudioQuality::Lossless}, pinned));
         QTRY_COMPARE(spy.count(), 1);
         QCOMPARE(catalog.nextId, quint64(0));
@@ -129,38 +147,140 @@ class BiliResolverTest : public QObject
         QVERIFY(std::holds_alternative<PlaybackFailure>(failed));
     }
 
+    void renewalPinsIdlessDashWithoutSubstitution()
+    {
+        Catalog catalog;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        auto renewed = kIdlessDash;
+        renewed.replace("cn.bilivideo.com/dash.mp4?deadline=1",
+                        "upos-sz.bilivideo.com/renewed.mp4?deadline=2");
+        auto bandwidth = kIdlessDash;
+        bandwidth.replace("192000", "192001"); // same rounded kbps and quality band
+        auto codec = kIdlessDash;
+        codec.replace("mp4a.40.2", "mp4a.40.5"); // different representation, same decoder format
+        auto mime = kIdlessDash;
+        mime.replace("audio/mp4", "video/mp4");
+        const QByteArray withId = "{\"id\":30280," + kIdlessDash.mid(1);
+        const auto siblings = withId + ',' + bandwidth + ',' + codec + ',' + mime;
+
+        fake->plans = test::biliResolveSized();
+        fake->plans.last() = test::biliJson(playUrl(kIdlessDash, kProgressive));
+        fake->plans.append(test::biliJson(playUrl(siblings + ',' + renewed, kProgressive)));
+        fake->plans.append(test::biliJson(playUrl(siblings, kProgressive)));
+        fake->plans.append(test::biliJson(playUrl(renewed + ',' + kIdlessDash, kProgressive)));
+        bilibili::StreamResolver resolver(
+            catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
+        QSignalSpy spy(&resolver, &IStreamResolver::completed);
+        const SessionToken context{QUuid::createUuid(), 1};
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        emit catalog.completed(1, context, details());
+        QTRY_COMPARE(spy.count(), 1);
+        const auto initial = qvariant_cast<StreamResult>(spy.first().at(2));
+        const auto* pinned = std::get_if<StreamSource>(&initial);
+        QVERIFY(pinned);
+        QCOMPARE(pinned->url.path(), QStringLiteral("/dash.mp4"));
+        QCOMPARE(pinned->provider, SourceProvider::Bilibili);
+        QVERIFY(pinned->bili);
+        QVERIFY(pinned->bili->streamId.isEmpty());
+        QVERIFY(hasIdentity(*pinned));
+
+        QVERIFY(resolver.refresh(context, {{"1"}, AudioQuality::Lossless}, *pinned));
+        QTRY_COMPARE(spy.count(), 2);
+        const auto renewedResult = qvariant_cast<StreamResult>(spy.last().at(2));
+        const auto* fresh = std::get_if<StreamSource>(&renewedResult);
+        QVERIFY(fresh);
+        QCOMPARE(fresh->url.path(), QStringLiteral("/renewed.mp4"));
+        QCOMPARE(fresh->provider, pinned->provider);
+        QVERIFY(fresh->bili == pinned->bili);
+        QVERIFY(fresh->identity == pinned->identity);
+
+        // Neither a missing exact representation nor two exact matches may become a new load.
+        for (int expectedCompletions : {3, 4}) {
+            QVERIFY(resolver.refresh(context, {{"1"}}, *pinned));
+            QTRY_COMPARE(spy.count(), expectedCompletions);
+            const auto result = qvariant_cast<StreamResult>(spy.last().at(2));
+            const auto* failure = std::get_if<PlaybackFailure>(&result);
+            QVERIFY(failure);
+            QCOMPARE(failure->error, PlaybackError::Unavailable);
+        }
+        QCOMPARE(catalog.nextId, quint64(1));
+        QCOMPARE(fake->requests.size(), 8);
+        for (qsizetype i = 5; i < fake->requests.size(); ++i) {
+            const auto url = fake->requests.at(i).url();
+            QCOMPARE(url.path(), QStringLiteral("/x/player/wbi/playurl"));
+            const QUrlQuery query(url);
+            QCOMPARE(query.queryItemValue(QStringLiteral("bvid")), QStringLiteral("BV1testpage"));
+            QCOMPARE(query.queryItemValue(QStringLiteral("cid")), QStringLiteral("456"));
+        }
+    }
+
+    void initialResolveDoesNotPinAmbiguousDash()
+    {
+        Catalog catalog;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        auto duplicate = kIdlessDash;
+        duplicate.replace("dash.mp4", "other.mp4");
+        fake->plans = test::biliResolveSized();
+        fake->plans.last() = test::biliJson(playUrl(kIdlessDash + ',' + duplicate, kProgressive));
+        bilibili::StreamResolver resolver(
+            catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
+        QSignalSpy spy(&resolver, &IStreamResolver::completed);
+        const SessionToken context{QUuid::createUuid(), 1};
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        emit catalog.completed(1, context, details());
+        QTRY_COMPARE(spy.count(), 1);
+        const auto result = qvariant_cast<StreamResult>(spy.first().at(2));
+        const auto* failure = std::get_if<PlaybackFailure>(&result);
+        QVERIFY(failure);
+        QCOMPARE(failure->error, PlaybackError::Unavailable);
+        QCOMPARE(fake->requests.size(), 5);
+    }
+
     void renewalDoesNotReplaceProgressiveFileWithDash()
     {
         Catalog catalog;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
-        const QByteArray both =
-            "{\"code\":0,\"data\":{\"dash\":{\"audio\":["
-            "{\"id\":30280,\"baseUrl\":\"https://cn.bilivideo.com/dash.mp4\",\"bandwidth\":192000,"
-            "\"mimeType\":\"audio/mp4\",\"size\":4800000}]},\"durl\":["
-            "{\"url\":\"https://cn.bilivideo.com/progressive.mp4\",\"length\":200000,"
-            "\"size\":4800000}]}}";
-        fake->plans = {test::biliJson(test::kBiliFingerprint), test::biliJson(test::kBiliNav),
-                       test::biliJson(both)};
+        auto renewed = kProgressive;
+        renewed.replace("deadline=1", "deadline=2");
+        fake->plans = test::biliResolveSized();
+        fake->plans.last() = test::biliJson(playUrl({}, kProgressive));
+        fake->plans.append(test::biliJson(playUrl(kIdlessDash, renewed)));
+        fake->plans.append(test::biliJson(playUrl(kIdlessDash)));
         bilibili::StreamResolver resolver(
             catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
-        MediaSource pinned;
-        pinned.provider = SourceProvider::Bilibili;
-        pinned.bili = BiliStreamMeta{"BV1testpage", "1234", {}, {}};
-        bilibili::AudioStream original;
-        original.bitrateKbps = 192;
-        original.mimeType = QStringLiteral("video/mp4");
-        original.progressive = true;
-        pinned.identity = StreamKey{bilibili::streamKeyOf(original, pinned.bili->bvid,
-                                                         pinned.bili->cid)};
         const SessionToken context{QUuid::createUuid(), 1};
-        QVERIFY(resolver.refresh(context, {{"1"}}, pinned));
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        emit catalog.completed(1, context, details());
         QTRY_COMPARE(spy.count(), 1);
-        QCOMPARE(fake->requests.size(), 3);
-        const auto answer = qvariant_cast<StreamResult>(spy.first().at(2));
-        QVERIFY(std::holds_alternative<StreamSource>(answer));
-        QCOMPARE(std::get<StreamSource>(answer).url.path(), QString("/progressive.mp4"));
+        const auto initial = qvariant_cast<StreamResult>(spy.first().at(2));
+        const auto* pinned = std::get_if<StreamSource>(&initial);
+        QVERIFY(pinned);
+        QCOMPARE(pinned->url.path(), QStringLiteral("/progressive.mp4"));
+        QVERIFY(pinned->bili);
+        QVERIFY(pinned->bili->streamId.isEmpty());
+
+        QVERIFY(resolver.refresh(context, {{"1"}}, *pinned));
+        QTRY_COMPARE(spy.count(), 2);
+        const auto answer = qvariant_cast<StreamResult>(spy.last().at(2));
+        const auto* fresh = std::get_if<StreamSource>(&answer);
+        QVERIFY(fresh);
+        QCOMPARE(fresh->url.path(), QStringLiteral("/progressive.mp4"));
+        QCOMPARE(fresh->url.query(), QStringLiteral("deadline=2"));
+        QVERIFY(fresh->identity == pinned->identity);
+        QVERIFY(fresh->bili == pinned->bili);
+
+        QVERIFY(resolver.refresh(context, {{"1"}}, *pinned));
+        QTRY_COMPARE(spy.count(), 3);
+        const auto missing = qvariant_cast<StreamResult>(spy.last().at(2));
+        const auto* failure = std::get_if<PlaybackFailure>(&missing);
+        QVERIFY(failure);
+        QCOMPARE(failure->error, PlaybackError::Unavailable);
+        QCOMPARE(fake->requests.size(), 7);
+        QCOMPARE(catalog.nextId, quint64(1));
     }
 
     void synchronousCatalogCancelCannotComplete()

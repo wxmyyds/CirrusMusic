@@ -1,5 +1,8 @@
 #include "bili_quality.h"
 
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSet>
 #include <QUrl>
 #include <algorithm>
@@ -217,20 +220,31 @@ QString qualityKeyOf(const AudioStream& stream)
     return QStringLiteral("low");
 }
 
+QString streamIdOf(const AudioStream& stream)
+{
+    return stream.id > 0 ? QString::number(stream.id) : QString{};
+}
+
 QString streamKeyOf(const AudioStream& stream, const QString& bvid, const QString& cid)
 {
     const auto tag = normalizedTag(stream);
+    const auto id = streamIdOf(stream);
     QString part;
-    if (stream.id > 0) {
-        part = QStringLiteral("id-") + QString::number(stream.id);
+    if (stream.progressive) {
+        part = QStringLiteral("progressive-") + qualityKeyOf(stream) + u'-' +
+               QString::number(stream.bitrateKbps);
+    } else if (!id.isEmpty()) {
+        part = QStringLiteral("id-") + id;
         if (!tag.isEmpty())
             part += QStringLiteral("-tag-") + tag;
-    } else if (!tag.isEmpty()) {
-        part = QStringLiteral("tag-") + tag;
     } else {
-        const auto prefix = stream.progressive ? QStringLiteral("progressive-")
-                                               : QStringLiteral("quality-");
-        part = prefix + qualityKeyOf(stream) + u'-' + QString::number(stream.bitrateKbps);
+        // A tag or rounded bitrate alone does not identify an ID-less DASH track. Use its
+        // representation metadata, not its rotating URL or optionally probed size.
+        const QJsonArray descriptor{tag, stream.mimeType, stream.codecs,
+                                    QString::number(stream.dashBandwidthBps)};
+        const auto encoded = QJsonDocument(descriptor).toJson(QJsonDocument::Compact);
+        const auto hash = QCryptographicHash::hash(encoded, QCryptographicHash::Sha256);
+        part = QStringLiteral("dash-") + QString::fromLatin1(hash.toHex());
     }
     return QStringLiteral("bili-auto-") + bvid + u'-' + cid + u'-' + part;
 }

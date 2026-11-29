@@ -224,9 +224,7 @@ void StreamResolver::resolved(quint64 apiId, BiliApi::Result result)
     base.identity = StreamKey{streamKeyOf(stream, result.bvid, result.cid)};
     base.referer = QString::fromLatin1(kBiliReferer);
     base.userAgent = QString::fromLatin1(kBiliUserAgent);
-    base.bili = BiliStreamMeta{result.bvid, result.cid,
-                               stream.id > 0 ? QString::number(stream.id) : QString{},
-                               stream.qualityTag};
+    base.bili = BiliStreamMeta{result.bvid, result.cid, streamIdOf(stream), stream.qualityTag};
     log::debug(lcApi, "bili.source",
                {{"song", it->query.song.value},
                 {"bvid", result.bvid},

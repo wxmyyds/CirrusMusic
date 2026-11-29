@@ -27,6 +27,8 @@ QStringList prioritize(const QString& primary, const QStringList& backups);
 // The quality key that names a stream (for the cache token and logs): "dolby"/"hires"/
 // "lossless"/"high"/"medium"/"low".
 QString qualityKeyOf(const AudioStream& stream);
+// The provider representation ID; empty for streams without a positive numeric ID.
+QString streamIdOf(const AudioStream& stream);
 // Stable stream cache name (not a content digest), also used to pin address renewal.
 QString streamKeyOf(const AudioStream& stream, const QString& bvid, const QString& cid);
 

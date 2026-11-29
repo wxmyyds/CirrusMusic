@@ -108,7 +108,8 @@ quint64 BiliApi::refresh(const QString& bvid, const QString& cid, const QString&
                         const QString& streamKey)
 {
     const auto page = cid.toLongLong();
-    if (m_requests.size() >= 16 || bvid.isEmpty() || page <= 0 || streamKey.isEmpty())
+    if (m_requests.size() >= 16 || bvid.isEmpty() || page <= 0 || cid != QString::number(page) ||
+        streamKey.isEmpty())
         return 0;
     Request request;
     request.id = ++m_nextId;
@@ -495,30 +496,36 @@ void BiliApi::onPlayUrl(quint64 id, HttpOutcome outcome)
         return;
     }
     const auto mapping = mapPlayUrl(data);
-    std::optional<AudioStream> stream;
-    if (it->pinnedKey.isEmpty()) {
-        if (mapping.result.streams.isEmpty())
-            stream = mapping.progressive;
-        else
-            stream = selectStream(mapping.result.streams, it->preferred);
-    } else if (it->pinnedId.isEmpty()) {
-        // Only the single progressive file has a stable identity without a DASH ID.
-        if (mapping.progressive &&
-            streamKeyOf(*mapping.progressive, it->bvid, QString::number(it->cid)) == it->pinnedKey)
-            stream = mapping.progressive;
-    } else {
-        const auto cid = QString::number(it->cid);
-        for (const auto& candidate : mapping.result.streams) {
-            const auto streamId = candidate.id > 0 ? QString::number(candidate.id) : QString{};
-            if (streamId != it->pinnedId ||
-                streamKeyOf(candidate, it->bvid, cid) != it->pinnedKey)
-                continue;
-            if (stream) {
-                fail(id, QStringLiteral("ambiguous-track"));
-                return;
-            }
-            stream = candidate;
+    const auto& streams = mapping.result.streams;
+    const auto cid = QString::number(it->cid);
+    auto key = it->pinnedKey;
+    auto streamId = it->pinnedId;
+    if (key.isEmpty()) {
+        const auto selected =
+            streams.isEmpty() ? mapping.progressive : selectStream(streams, it->preferred);
+        if (!selected) {
+            fail(id, QStringLiteral("no-audio"), needPermission);
+            return;
         }
+        key = streamKeyOf(*selected, it->bvid, cid);
+        streamId = streamIdOf(*selected);
+    }
+
+    // Initial selection must also yield a unique key: otherwise a subsequent reply could
+    // contain only the other representation that shared that key. Never rerank on renewal.
+    const auto matches = [&](const AudioStream& candidate) {
+        return streamIdOf(candidate) == streamId && streamKeyOf(candidate, it->bvid, cid) == key;
+    };
+    const AudioStream* stream =
+        mapping.progressive && matches(*mapping.progressive) ? &*mapping.progressive : nullptr;
+    for (const auto& candidate : streams) {
+        if (!matches(candidate))
+            continue;
+        if (stream) {
+            fail(id, QStringLiteral("ambiguous-track"));
+            return;
+        }
+        stream = &candidate;
     }
     if (!stream) {
         fail(id, QStringLiteral("no-audio"), needPermission);
