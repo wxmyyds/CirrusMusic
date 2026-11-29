@@ -3,6 +3,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
+#include <libavutil/intreadwrite.h>
 }
 
 namespace cirrus::media
@@ -45,9 +46,24 @@ int FedoraEac3Decoder::sampleRate() const { return cirrus_eac3_sample_rate(m_dec
 int FedoraEac3Decoder::send(const AVPacket* packet)
 {
     if (!packet)
-        return resultFor(cirrus_eac3_send(m_decoder, nullptr, 0, INT64_MIN, INT64_MIN, 0));
-    return resultFor(cirrus_eac3_send(m_decoder, packet->data, packet->size, packet->pts,
-                                      packet->dts, packet->duration));
+        return resultFor(cirrus_eac3_send(m_decoder, nullptr));
+    CirrusEac3Packet input{};
+    input.data = packet->data;
+    input.size = packet->size;
+    input.pts = packet->pts;
+    input.dts = packet->dts;
+    input.duration = packet->duration;
+    input.discard = (packet->flags & AV_PKT_FLAG_DISCARD) != 0;
+    size_t size = 0;
+    const auto* side = av_packet_get_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, &size);
+    if (side && size >= 10) {
+        input.has_skip_samples = 1;
+        input.skip_start = AV_RL32(side);
+        input.skip_end = AV_RL32(side + 4);
+        input.skip_reason = side[8];
+        input.discard_reason = side[9];
+    }
+    return resultFor(cirrus_eac3_send(m_decoder, &input));
 }
 int FedoraEac3Decoder::receive()
 {

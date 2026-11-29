@@ -85,6 +85,8 @@ struct PlaybackSourceSelection {
     SongId song;
     SourceProvider provider = SourceProvider::Netease;
     std::optional<BiliStreamMeta> bili;
+    quint64 biliCredentialEpoch = 0; // lyric eligibility, not part of the audio stream identity
+    friend bool operator==(const PlaybackSourceSelection&, const PlaybackSourceSelection&) = default;
 };
 
 // How one track goes into the next (docs/tasks/automix.md §3): the engine plans each

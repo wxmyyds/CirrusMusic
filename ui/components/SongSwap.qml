@@ -15,16 +15,21 @@ Item {
 
     // Off: the song changes at once (hidden, reduced motion).
     property bool animate: true
-    // Set by hand, not bound: a binding would take the new song before the handler
-    // below could slide the old one out.
+    // Latch the visible song and its badge at the same animation boundary.
     property var song
+    property int provider: Playback.Netease
     property real offset: 0
     property real fade: 1
     property int direction: 1
     property int lastIndex: -1
 
-    Component.onCompleted: {
+    function showCurrent(): void {
         song = App.player.current;
+        provider = App.player.provider;
+    }
+
+    Component.onCompleted: {
+        showCurrent();
         lastIndex = App.player.queueIndex;
     }
 
@@ -39,10 +44,15 @@ Item {
                 swap.stop();
                 root.offset = 0;
                 root.fade = 1;
-                root.song = next;
+                root.showCurrent();
                 return;
             }
             swap.restart();
+        }
+        function onChanged() {
+            // In-place source resolution only changes the badge for the song on screen.
+            if (root.song && App.player.current.key === root.song.key && App.player.provider !== root.provider)
+                root.showCurrent();
         }
     }
 
@@ -66,7 +76,7 @@ Item {
         }
         ScriptAction {
             script: {
-                root.song = App.player.current;
+                root.showCurrent();
                 root.offset = root.direction;
             }
         }

@@ -219,6 +219,8 @@ QByteArray encodeCacheValue(const CacheValue& value, CacheKind kind)
         codec.song(song);
     } else if (kind == CacheKind::Lyrics && std::holds_alternative<SongLyrics>(value)) {
         auto lyrics = std::get<SongLyrics>(value);
+        if (lyrics.biliSubtitle)
+            return {}; // this cache is NetEase and keyed by NetEase song ID
         codec.lyrics(lyrics);
     } else
         return {};

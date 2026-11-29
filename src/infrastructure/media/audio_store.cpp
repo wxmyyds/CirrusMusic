@@ -141,12 +141,31 @@ qint64 AudioStream::size() const { return m_state->size; }
 bool AudioStream::complete() const
 {
     std::lock_guard lock(m_state->lock);
-    return m_state->complete();
+    return !m_state->invalidBytes && m_state->complete();
 }
 std::optional<PlaybackError> AudioStream::failure() const
 {
     std::lock_guard lock(m_state->lock);
     return m_state->failure;
+}
+void AudioStream::invalidateDecodedBytes()
+{
+    {
+        std::lock_guard lock(m_state->lock);
+        if (!m_state->streamAddressedCache || m_canceled || m_interruptPending || m_state->failure)
+            return;
+        m_state->invalidBytes = true;
+        m_state->failure = PlaybackError::Decode;
+    }
+    m_state->changed.notify_all();
+    if (auto* store = m_store.data())
+        QMetaObject::invokeMethod(
+            store,
+            [store = m_store, id = m_id] {
+                if (store)
+                    store->invalidateDecodedBytes(id);
+            },
+            Qt::QueuedConnection);
 }
 void AudioStream::cancel()
 {
@@ -207,7 +226,7 @@ qint64 AudioStream::read(qint64 position, char* out, qint64 maximum)
             }
             s.changed.wait_for(lock, std::chrono::milliseconds(100));
         }
-        if (m_canceled)
+        if (m_canceled || s.invalidBytes)
             return -1;
         // The contiguous bytes from here: whole chunks, then the running request.
         auto chunk = size_t(position / s.chunkBytes);
@@ -221,13 +240,17 @@ qint64 AudioStream::read(qint64 position, char* out, qint64 maximum)
         // Unbuffered: a buffered handle reads ahead past the download head into the
         // file's unwritten (zero) bytes and later serves them from its buffer.
         m_file = openPrivateFile(s.path, QIODevice::ReadOnly | QIODevice::Unbuffered);
-        if (!m_file)
-            return -1;
     }
-    if (!m_file->seek(position))
-        return -1;
-    const qint64 got = m_file->read(out, std::min(maximum, end - position));
-    return got > 0 ? got : -1;
+    if (m_file && m_file->seek(position)) {
+        const qint64 got = m_file->read(out, std::min(maximum, end - position));
+        if (got > 0)
+            return got;
+    }
+    std::lock_guard lock(s.lock);
+    if (!s.failure)
+        s.failure = PlaybackError::Storage;
+    s.changed.notify_all();
+    return -1;
 }
 
 // ---- store ------------------------------------------------------------------------
@@ -282,11 +305,15 @@ QString AudioStore::baseFor(const MediaSource& source) const
     return m_partitionDir + u'/' + token + u'-' + QString::number(source.size);
 }
 
-AudioStore::Download* AudioStore::findByBase(const QString& base)
+AudioStore::Download* AudioStore::findByBase(const QString& base) const
 {
-    for (auto& d : m_downloads)
-        if (!base.isEmpty() && d->base == base)
+    for (const auto& d : m_downloads) {
+        if (base.isEmpty() || d->base != base)
+            continue;
+        std::lock_guard lock(d->state->lock);
+        if (!d->state->invalidBytes)
             return d.get();
+    }
     return nullptr;
 }
 
@@ -347,7 +374,10 @@ AudioStore::Download* AudioStore::create(const MediaSource& source, PlaybackErro
                        false);
     if (!d->base.isEmpty()) {
         state->path = d->base + QStringLiteral(".audio");
-        d->writer = openPrivateFile(state->path);
+        // Invalidated generations still own their files until all readers close. Do not
+        // reopen or overwrite that path (including on Windows, where unlink can fail).
+        if (!isOpenPath(state->path))
+            d->writer = openPrivateFile(state->path);
         if (d->writer) {
             QFile meta(d->base + QStringLiteral(".meta"));
             const auto json = meta.open(QIODevice::ReadOnly)
@@ -396,6 +426,9 @@ AudioStore::Download* AudioStore::create(const MediaSource& source, PlaybackErro
          {"verified", d->verifiedComplete},
          {"temporary", d->base.isEmpty()},
          {"host", log::host(source.url)}});
+    state->streamAddressedCache = !d->base.isEmpty() &&
+                                  source.provider == SourceProvider::Bilibili &&
+                                  std::holds_alternative<StreamKey>(source.identity);
     d->state = std::move(state);
     m_downloads.insert(d->id, d);
     saveMeta(*d); // records the use (eviction order)
@@ -416,6 +449,12 @@ void AudioStore::prefetch(const MediaSource& source, qint64 bytes)
         if (auto d = m_downloads.value(id))
             schedule(*d);
     });
+}
+
+void AudioStore::cancelPrefetch(const MediaSource& source)
+{
+    if (auto* d = findByBase(baseFor(source)); d && d->handles == 0 && d->prefetchLimit >= 0)
+        retire(d->id);
 }
 
 void AudioStore::refresh(quint64 stream, QUrl url, QDeadlineTimer validUntil)
@@ -445,6 +484,16 @@ void AudioStore::release(quint64 id)
         --d->handles;
     if (d->handles == 0 && d->prefetchLimit < 0)
         retire(id);
+}
+
+void AudioStore::invalidateDecodedBytes(quint64 id)
+{
+    const auto d = m_downloads.value(id);
+    if (!d)
+        return;
+    QFile::remove(d->base + QStringLiteral(".meta"));
+    QFile::remove(d->base + QStringLiteral(".analysis"));
+    fail(*d, PlaybackError::Decode); // abandon any pending I/O; retire removes the data file
 }
 
 void AudioStore::want(quint64 id)
@@ -777,8 +826,7 @@ void AudioStore::completed(Download& d)
     d.verifying = true;
     d.writer->flush();
     if (!contentAddressed(d.source)) {
-        // Stream-addressed (Bilibili): no digest to check. A finished file is trusted as it is;
-        // a damaged one fails to decode and asks for the address again on the next open.
+        // Stream-addressed: byte completeness only; an explicit decoder failure can evict it.
         d.verifying = false;
         d.verifiedComplete = true;
         log::debug(lcMedia, "audio.cached", {{"dl", d.id}, {"bytes", d.state->size}});
@@ -862,7 +910,12 @@ void AudioStore::retire(quint64 id)
     d->writer.reset(); // a temporary file goes with it
     if (d->base.isEmpty())
         return;
-    if (d->discardOnClose) {
+    bool invalidBytes;
+    {
+        std::lock_guard lock(d->state->lock);
+        invalidBytes = d->state->invalidBytes;
+    }
+    if (d->discardOnClose || invalidBytes) {
         QFile::remove(d->base + QStringLiteral(".audio"));
         QFile::remove(d->base + QStringLiteral(".meta"));
         QFile::remove(d->base + QStringLiteral(".analysis"));
@@ -879,6 +932,8 @@ void AudioStore::saveMeta(const Download& d) const
     QByteArray bits;
     {
         std::lock_guard lock(d.state->lock);
+        if (d.state->invalidBytes)
+            return;
         auto have = d.state->have;
         if (!d.verifiedComplete && !have.empty() &&
             std::all_of(have.begin(), have.end(), [](bool b) { return b; }))
@@ -1008,7 +1063,7 @@ void AudioStore::clear(bool allPartitions)
 QByteArray AudioStore::analysis(const MediaSource& source) const
 {
     const auto base = baseFor(source);
-    if (base.isEmpty())
+    if (base.isEmpty() || (isOpenPath(base + QStringLiteral(".audio")) && !findByBase(base)))
         return {};
     QFile file(base + QStringLiteral(".analysis"));
     if (!file.open(QIODevice::ReadOnly) || file.size() > kAnalysisMaximumBytes)
@@ -1023,6 +1078,8 @@ void AudioStore::keepAnalysis(const MediaSource& source, const QByteArray& bytes
     if (base.isEmpty() || bytes.isEmpty() || bytes.size() > kAnalysisMaximumBytes ||
         !QFileInfo::exists(base + QStringLiteral(".audio")))
         return;
+    if (isOpenPath(base + QStringLiteral(".audio")) && !findByBase(base))
+        return; // no analysis for a quarantined generation
     const auto path = base + QStringLiteral(".analysis");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))

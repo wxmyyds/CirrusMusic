@@ -17,7 +17,8 @@ class Lyrics final : public QObject
   public:
     explicit Lyrics(QObject* parent = nullptr);
     explicit Lyrics(std::unique_ptr<QNetworkAccessManager> manager, QObject* parent = nullptr);
-    void setCookie(QByteArray cookie) { m_cookie = std::move(cookie); }
+    // Credential replacement cancels all work, including the cookieless subtitle CDN leg.
+    void setCookie(QByteArray cookie);
     quint64 request(domain::PlaybackSourceSelection source);
     void cancel(quint64 id);
 

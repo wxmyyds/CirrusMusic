@@ -46,6 +46,8 @@ Player::Player(PlaybackSource* source, AppSettings* settings, QObject* parent)
 
 int Player::biliStatus() const { return m_source ? m_source->biliAccount().status : 0; }
 
+bool Player::biliSignedIn() const { return m_source && m_source->biliAccount().signedIn; }
+
 QString Player::biliAccountName() const
 {
     return m_source ? m_source->biliAccount().name : QString();

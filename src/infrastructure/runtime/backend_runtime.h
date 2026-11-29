@@ -47,6 +47,7 @@ struct BackendConfig {
     bool persistListeningState = false; // explicit local metadata persistence; no product opt-in
     QString resourceCacheRoot{}; // empty=disabled; existing private Windows/Linux/macOS directory
     QString audioCacheRoot{};    // empty: audio streams through temporary files only (ADR-0008)
+    bool provideUncachedResources = false; // retain resource queries without a disk store
 };
 
 // Factories run on the backend thread, never return pre-created GUI-thread QObjects.

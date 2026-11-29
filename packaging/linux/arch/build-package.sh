@@ -15,8 +15,8 @@ fi
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 arch=${1:?usage: build-package.sh <x86_64|arm64> <out dir>}
 case "$arch" in
-    x86_64) native=x86_64 ;;
-    arm64) native=aarch64 ;;
+    x86_64) native=x86_64; machine='Advanced Micro Devices X86-64' ;;
+    arm64) native=aarch64; machine=AArch64 ;;
     *) printf 'Unsupported Arch package architecture: %s\n' "$arch" >&2; exit 2 ;;
 esac
 [[ $(uname -m) == "$native" ]]
@@ -65,7 +65,21 @@ package=${packages[0]}
 export LC_ALL=C
 pacman -Qip -- "$package"
 [[ $(pacman -Qp -- "$package") == "cirrus $version-1" ]]
-bsdtar -xOf "$package" .PKGINFO | grep -Fx "arch = $native"
+pkginfo=$(bsdtar -xOf "$package" .PKGINFO)
+grep -Fx "arch = $native" <<< "$pkginfo"
+# Re-read the packaged ELF, not the build tree: verify the installation metadata
+# that libalpm will actually see, and validate its providers on this runner.
+audit_dir=$(mktemp -d)
+trap 'rm -rf -- "$audit_dir"' EXIT
+bsdtar -xOf "$package" usr/bin/cirrus > "$audit_dir/cirrus"
+[[ $(readelf -hW "$audit_dir/cirrus" | awk -F ': *' '/Machine:/ {print $2}') == "$machine" ]]
+expected_abi=$(bash "$root/packaging/linux/arch/elf-dependencies.sh" "$audit_dir/cirrus")
+while IFS= read -r dependency; do
+    if ! grep -Fx "depend = $dependency" <<< "$pkginfo"; then
+        printf 'Missing ABI dependency in .PKGINFO: %s\n' "$dependency" >&2
+        exit 1
+    fi
+done <<< "$expected_abi"
 files=$(pacman -Qlp -- "$package")
 printf '%s\n' "$files"
 for path in \

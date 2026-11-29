@@ -3,6 +3,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libswresample/swresample.h>
@@ -96,22 +97,38 @@ void cirrus_eac3_destroy(CirrusEac3* decoder)
 
 int cirrus_eac3_sample_rate(const CirrusEac3* decoder) { return decoder ? decoder->rate : 0; }
 
-int cirrus_eac3_send(CirrusEac3* decoder, const uint8_t* data, int size, int64_t pts, int64_t dts,
-                     int64_t duration)
+int cirrus_eac3_send(CirrusEac3* decoder, const CirrusEac3Packet* input)
 {
-    if (!decoder || size < 0 || (size > 0 && !data))
+    if (!decoder || (input && (input->size < 0 || (input->size > 0 && !input->data))))
         return CIRRUS_EAC3_ERROR;
-    if (!data && size == 0)
+    if (!input)
         return resultFor(avcodec_send_packet(decoder->codec, nullptr));
-    av_packet_unref(decoder->packet);
-    if (av_new_packet(decoder->packet, size) < 0)
-        return CIRRUS_EAC3_ERROR;
-    std::memcpy(decoder->packet->data, data, size_t(size));
-    decoder->packet->pts = pts;
-    decoder->packet->dts = dts;
-    decoder->packet->duration = duration;
-    const int result = avcodec_send_packet(decoder->codec, decoder->packet);
-    av_packet_unref(decoder->packet);
+
+    auto* packet = decoder->packet;
+    av_packet_unref(packet);
+    if (input->size > 0) {
+        if (av_new_packet(packet, input->size) < 0)
+            return CIRRUS_EAC3_ERROR;
+        std::memcpy(packet->data, input->data, size_t(input->size));
+    }
+    packet->pts = input->pts;
+    packet->dts = input->dts;
+    packet->duration = input->duration;
+    if (input->discard)
+        packet->flags |= AV_PKT_FLAG_DISCARD;
+    if (input->has_skip_samples) {
+        auto* side = av_packet_new_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, 10);
+        if (!side) {
+            av_packet_unref(packet);
+            return CIRRUS_EAC3_ERROR;
+        }
+        AV_WL32(side, input->skip_start);
+        AV_WL32(side + 4, input->skip_end);
+        side[8] = input->skip_reason;
+        side[9] = input->discard_reason;
+    }
+    const int result = avcodec_send_packet(decoder->codec, packet);
+    av_packet_unref(packet);
     return resultFor(result);
 }
 

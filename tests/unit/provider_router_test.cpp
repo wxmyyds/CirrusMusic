@@ -21,6 +21,13 @@ class FakeResolver final : public IStreamResolver
         m_queries.append(query);
         return id;
     }
+    quint64 refresh(SessionToken, StreamQuery query, const MediaSource& pinned) override
+    {
+        const auto id = ++m_next;
+        m_refreshQueries.append(query);
+        m_pinned.append(pinned);
+        return id;
+    }
     void cancel(quint64 id) override { m_canceled.append(id); }
 
     void answer(quint64 id, SessionToken context, StreamResult result)
@@ -31,7 +38,8 @@ class FakeResolver final : public IStreamResolver
                            });
     }
 
-    QList<StreamQuery> m_queries;
+    QList<StreamQuery> m_queries, m_refreshQueries;
+    QList<MediaSource> m_pinned;
     QList<quint64> m_canceled;
     quint64 m_next = 0;
 };
@@ -138,6 +146,35 @@ class ProviderRouterTest : public QObject
         QVERIFY(bili.m_queries.isEmpty());
         QVERIFY(std::holds_alternative<StreamSource>(
             qvariant_cast<application::StreamResult>(done.first().at(2))));
+    }
+
+    void refreshNeverRepeatsInitialProviderRouting()
+    {
+        FakeResolver netease, bili;
+        ProviderRouter router(netease, bili);
+        QSignalSpy done(&router, &IStreamResolver::completed);
+        const SessionToken context{QUuid::createUuid(), 1};
+        StreamQuery query{{"s1"}, AudioQuality::Exhigh, true};
+        auto pinned = source("s1");
+        QVERIFY(router.refresh(context, query, pinned));
+        QCOMPARE(netease.m_refreshQueries.size(), 1);
+        netease.answer(1, context, PlaybackFailure{PlaybackError::NeedPermission});
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(bili.m_queries.isEmpty());
+        QVERIFY(bili.m_refreshQueries.isEmpty());
+        pinned.provider = SourceProvider::Bilibili;
+        pinned.bili = BiliStreamMeta{"BV1testpage", "456", "30280", {}};
+        query.allowBiliSource = false; // disabling future selection doesn't cut the current stream
+        const auto id = router.refresh(context, query, pinned);
+        QVERIFY(id);
+        QCOMPARE(bili.m_refreshQueries.size(), 1);
+        QCOMPARE(bili.m_pinned.first().bili->cid, QString("456"));
+        QCOMPARE(netease.m_refreshQueries.size(), 1);
+        QVERIFY(netease.m_queries.isEmpty());
+        router.cancel(id);
+        QCOMPARE(bili.m_canceled, QList<quint64>{1});
+        emit bili.completed(1, context, pinned);
+        QCOMPARE(done.count(), 1);
     }
 
     void cancelDuringBilibiliDropsLateCompletion()

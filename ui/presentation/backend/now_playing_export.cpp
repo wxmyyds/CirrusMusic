@@ -2,7 +2,6 @@
 #include "logging/log.h"
 
 #include "app_settings.h"
-#include "lyrics.h"
 #include "player.h"
 
 #include "application/backend/backend_facade.h"
@@ -17,8 +16,6 @@
 #include <QElapsedTimer>
 #include <QLoggingCategory>
 #include <QTimer>
-
-#include <algorithm>
 
 namespace cirrus::ui
 {
@@ -78,7 +75,7 @@ bool NowPlayingExport::available()
 #endif
 }
 
-void NowPlayingExport::follow(AppSettings* settings, Player* player, CurrentLyrics* lyrics)
+void NowPlayingExport::follow(AppSettings* settings, Player* player)
 {
     connect(player, &Player::currentChanged, this, [this, player] {
         const auto& current = player->current();
@@ -92,14 +89,6 @@ void NowPlayingExport::follow(AppSettings* settings, Player* player, CurrentLyri
         m_song = std::move(song);
         attach();
     });
-    // The backend's lyric cursors take the same offset the lyrics view shows (positive: later).
-    const auto offset = [this, lyrics] {
-        m_offsetMs = std::clamp<qint64>(lyrics->offsetMs(), -120000, 120000);
-        if (m_service)
-            m_runtime.listening().setLyricOffset(m_offsetMs);
-    };
-    connect(lyrics, &CurrentLyrics::offsetChanged, this, offset);
-    offset();
     connect(settings, &AppSettings::shareNowPlayingChanged, this,
             [this, settings] { setEnabled(settings->shareNowPlaying()); });
     setEnabled(settings->shareNowPlaying());
@@ -138,7 +127,6 @@ void NowPlayingExport::setEnabled(bool enabled)
                 }
             });
     m_service = std::move(service);
-    m_runtime.listening().setLyricOffset(m_offsetMs);
     if (!m_service->service->start(LinuxObservationServiceConfig::fromXdg(true, kNamespace))) {
         log::warn(lcPlatform, "now_playing.start_failed",
                   {"err", LinuxEndpointError::InvalidConfig});

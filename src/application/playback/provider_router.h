@@ -20,6 +20,8 @@ class ProviderRouter final : public IStreamResolver
     ~ProviderRouter() override;
 
     quint64 resolve(domain::SessionToken context, domain::StreamQuery query) override;
+    quint64 refresh(domain::SessionToken context, domain::StreamQuery query,
+                    const domain::MediaSource& pinned) override;
     void cancel(quint64 id) override;
 
   private:
@@ -28,6 +30,7 @@ class ProviderRouter final : public IStreamResolver
         domain::StreamQuery query;
         quint64 neteaseId = 0;
         quint64 biliId = 0;
+        bool refreshing = false;
     };
     void neteaseDone(quint64 neteaseId, domain::SessionToken context,
                      application::StreamResult result);

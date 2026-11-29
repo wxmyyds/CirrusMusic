@@ -7,11 +7,12 @@ namespace cirrus::bilibili
 {
 
 // Maps a playurl answer (an already-parsed data object, after the envelope's code checked)
-// to the streams we can play: dash.audio first, dolby and flac merged with their tags, and
-// the progressive mp4 durl as the last resort (only when it is the single whole-file entry).
+// to the streams we can play: dash.audio, dolby and flac merged with their tags, and the
+// separately identified progressive mp4 (only when it is the single whole-file entry).
 // No network, no signing; purely the shape mapping, so it is testable on a fixture.
 struct PlayUrlMapping {
-    PlayUrlResult result;   // empty streams when the answer offered nothing usable
+    PlayUrlResult result;
+    std::optional<AudioStream> progressive; // also kept when DASH is offered, for pinned renewal
 };
 
 PlayUrlMapping mapPlayUrl(const QJsonObject& data);

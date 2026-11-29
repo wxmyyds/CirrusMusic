@@ -64,15 +64,19 @@ class BiliAccountTest : public QObject
         store.hold = true;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
+        fake->plans = {test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})")};
         Account account(store, std::move(manager));
         account.save("SESSDATA=synthetic");
+        QTRY_COMPARE(store.writes, 1);
+        QVERIFY(account.cookie().isEmpty());
         account.clear();
         account.close();
         store.release();
         store.release();
         QVERIFY(!store.entries.contains("bilibili.cookie"));
         QVERIFY(account.cookie().isEmpty());
-        QCOMPARE(fake->requests.size(), 0);
+        QCOMPARE(fake->requests.size(), 1);
+        QCOMPARE(store.maxInFlight, 1);
     }
     void storageFailureNeverAppliesCookie()
     {
@@ -80,6 +84,7 @@ class BiliAccountTest : public QObject
         store.failWith = secrets::SecretError::Unavailable;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
+        fake->plans = {test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})")};
         Account account(store, std::move(manager));
         QSignalSpy states(&account, &Account::changed);
         account.save("SESSDATA=synthetic");
@@ -88,7 +93,128 @@ class BiliAccountTest : public QObject
                  BiliAccountStatus::StorageError);
         QVERIFY(store.entries.isEmpty());
         QVERIFY(account.cookie().isEmpty());
-        QCOMPARE(fake->requests.size(), 0);
+        QCOMPARE(fake->requests.size(), 1); // nav passed, but the keyring write did not
+    }
+    void replacementRequiresValidationAndKeyringCommit()
+    {
+        test::FakeSecretStore store;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        const auto valid = test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})");
+        const auto rejection = test::biliJson(R"({"code":-101,"data":{"isLogin":false}})");
+        fake->plans = {valid, rejection,
+                       test::biliJson(R"({"code":0,"data":{"isLogin":"false"}})"), valid, rejection};
+        Account account(store, std::move(manager));
+        QSignalSpy states(&account, &Account::changed);
+        QSignalSpy applied(&account, &Account::cookieChanged);
+        account.save("SESSDATA=old");
+        QTRY_COMPARE(applied.size(), 1);
+        QCOMPARE(store.writes, 1);
+        account.save("SESSDATA=rejected");
+        QCOMPARE(account.cookie(), QByteArray("SESSDATA=old"));
+        QTRY_COMPARE(qvariant_cast<BiliAccountState>(states.last().first()).status,
+                     BiliAccountStatus::CredentialRejected);
+        const auto state = qvariant_cast<BiliAccountState>(states.last().first());
+        QVERIFY(state.signedIn);
+        QCOMPARE(state.name, QString("old-user"));
+        QCOMPARE(store.entries.value("bilibili.cookie"), QByteArray("SESSDATA=old"));
+        account.save("SESSDATA=unverified");
+        QTRY_COMPARE(qvariant_cast<BiliAccountState>(states.last().first()).status,
+                     BiliAccountStatus::NetworkError);
+        QCOMPARE(store.writes, 1);
+        QCOMPARE(applied.size(), 1);
+        QCOMPARE(account.cookie(), QByteArray("SESSDATA=old"));
+
+        store.hold = true;
+        account.save("SESSDATA=new");
+        QTRY_COMPARE(store.writes, 2);
+        QCOMPARE(account.cookie(), QByteArray("SESSDATA=old"));
+        QCOMPARE(store.entries.value("bilibili.cookie"), QByteArray("SESSDATA=old"));
+        QCOMPARE(applied.size(), 1);
+        store.release();
+        QCOMPARE(applied.size(), 2);
+        QCOMPARE(account.cookie(), QByteArray("SESSDATA=new"));
+        QCOMPARE(store.entries.value("bilibili.cookie"), QByteArray("SESSDATA=new"));
+        QCOMPARE(fake->requests.size(), 4);
+        QCOMPARE(fake->requests.at(1).rawHeader("Cookie"), QByteArray("SESSDATA=rejected"));
+
+        // Revalidating the exact active cookie is not a failed replacement: the server
+        // has rejected that credential, so it must be retired and removed.
+        store.hold = false;
+        account.save("SESSDATA=new");
+        QTRY_COMPARE(qvariant_cast<BiliAccountState>(states.last().first()).status,
+                     BiliAccountStatus::CredentialRejected);
+        QVERIFY(!qvariant_cast<BiliAccountState>(states.last().first()).signedIn);
+        QVERIFY(account.cookie().isEmpty());
+        QVERIFY(!store.entries.contains("bilibili.cookie"));
+    }
+    void restoreOnlyRemovesAnExplicitlyRejectedOrMalformedCredential_data()
+    {
+        QTest::addColumn<QByteArray>("stored");
+        QTest::addColumn<QByteArray>("reply");
+        QTest::addColumn<int>("httpStatus");
+        QTest::addColumn<int>("expected");
+        QTest::addColumn<bool>("removed");
+        QTest::newRow("explicit-false") << QByteArray("SESSDATA=old")
+            << QByteArray(R"({"code":0,"data":{"isLogin":false}})") << 200
+            << int(BiliAccountStatus::CredentialRejected) << true;
+        QTest::newRow("non-login-envelope") << QByteArray("SESSDATA=old")
+            << QByteArray(R"({"code":-412,"data":{"isLogin":false}})") << 200
+            << int(BiliAccountStatus::NetworkError) << false;
+        QTest::newRow("malformed-envelope") << QByteArray("SESSDATA=old")
+            << QByteArray(R"({"code":0,"data":{}})") << 200
+            << int(BiliAccountStatus::NetworkError) << false;
+        QTest::newRow("temporary-http-error") << QByteArray("SESSDATA=old") << QByteArray{} << 503
+            << int(BiliAccountStatus::NetworkError) << false;
+        QTest::newRow("malformed-stored-cookie") << QByteArray("notSESSDATA=old") << QByteArray{} << 200
+            << int(BiliAccountStatus::InvalidCookie) << true;
+    }
+    void restoreOnlyRemovesAnExplicitlyRejectedOrMalformedCredential()
+    {
+        QFETCH(QByteArray, stored);
+        QFETCH(QByteArray, reply);
+        QFETCH(int, httpStatus);
+        QFETCH(int, expected);
+        QFETCH(bool, removed);
+        test::FakeSecretStore store;
+        store.entries.insert("bilibili.cookie", stored);
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        auto plan = test::biliJson(reply);
+        plan.status = httpStatus;
+        fake->plans = {plan};
+        Account account(store, std::move(manager));
+        QSignalSpy states(&account, &Account::changed);
+        QSignalSpy applied(&account, &Account::cookieChanged);
+        account.restore();
+        QVERIFY(account.cookie().isEmpty());
+        QTRY_COMPARE(int(qvariant_cast<BiliAccountState>(states.last().first()).status), expected);
+        QVERIFY(!qvariant_cast<BiliAccountState>(states.last().first()).signedIn);
+        QVERIFY(account.cookie().isEmpty());
+        QCOMPARE(applied.size(), 0);
+        QCOMPARE(store.entries.contains("bilibili.cookie"), !removed);
+        QCOMPARE(store.removes, removed ? 1 : 0);
+        QCOMPARE(fake->requests.size(), expected == int(BiliAccountStatus::InvalidCookie) ? 0 : 1);
+    }
+    void clearingCancelsValidation()
+    {
+        test::FakeSecretStore store;
+        store.entries.insert("bilibili.cookie", "SESSDATA=prior");
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        auto plan = test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})");
+        plan.delayMs = -1;
+        fake->plans = {plan};
+        Account account(store, std::move(manager));
+        QSignalSpy applied(&account, &Account::cookieChanged);
+        account.restore();
+        QTRY_COMPARE(fake->requests.size(), 1);
+        QVERIFY(account.cookie().isEmpty());
+        account.clear();
+        QTRY_VERIFY(!store.entries.contains("bilibili.cookie"));
+        QVERIFY(account.cookie().isEmpty());
+        QCOMPARE(applied.size(), 0);
+        QCOMPARE(store.writes, 0);
     }
     void malformedCookieNeverStored()
     {

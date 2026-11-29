@@ -55,7 +55,7 @@ class AudioDecoder final
     static int64_t seekStream(void* opaque, int64_t offset, int whence);
     bool decodeSome();
     void convert(const AVFrame* frame, qint64 skip);
-    void failWith(domain::PlaybackError error);
+    void failWith(domain::PlaybackError error, int avError = 0);
 
     std::shared_ptr<ByteSource> m_stream;
     qint64 m_offset = 0; // byte position in the stream

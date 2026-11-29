@@ -1,6 +1,7 @@
 #include "backend_facade.h"
 #include "comment_write_requests.h"
 
+#include <QPointer>
 #include <QThread>
 #include <QTimer>
 #include <cmath>
@@ -106,7 +107,21 @@ void BackendFacade::deliver(BackendEvent event)
     Q_ASSERT(QThread::currentThread() == thread());
     using Kind = BackendEvent::Kind;
     if (event.kind == Kind::Acknowledged) {
-        if (m_pending.remove(event.commandId))
+        const bool pending = m_pending.remove(event.commandId);
+        const QPointer<BackendFacade> guard(this);
+        if (event.commandId && event.commandId == m_retiringPreloadCommand) {
+            m_retiringPreloadCommand = 0;
+            const auto retired = std::exchange(m_retiringPreloadGeneration, 0);
+            // Worker deliveries are ordered: a prior advance was delivered before this ack.
+            if (m_preloadGeneration == retired) {
+                m_playbackSources.remove(retired);
+                m_preloadGeneration = 0;
+                m_preloadSong = {};
+                m_preloadAllowsBili = false;
+            }
+            emit preloadRetired(retired);
+        }
+        if (guard && pending)
             emit acknowledged(event.commandId, event.accepted);
         return;
     }
@@ -515,8 +530,7 @@ void BackendFacade::deliverMusic(MusicDelivery delivery)
     }
     if (const auto* lyrics = std::get_if<PlaybackLyricQuery>(&expected.query)) {
         const auto source = playbackSource(lyrics->source.token.generation);
-        if (!source || source->token != lyrics->source.token || source->song != lyrics->source.song ||
-            source->provider != lyrics->source.provider || source->bili != lyrics->source.bili)
+        if (!source || *source != lyrics->source)
             delivery.result = MusicFailure{MusicError::StaleContext};
     }
     publishMusic(expected, std::move(delivery.result), delivery.cacheRetention);
@@ -792,8 +806,10 @@ void BackendFacade::deliverTogether(TogetherDelivery d)
 void BackendFacade::invalidatePlayback()
 {
     m_playbackGeneration = ++m_nextId;
+    m_retiringPreloadCommand = m_retiringPreloadGeneration = 0;
     m_preloadGeneration = 0;
     m_preloadSong = {};
+    m_preloadAllowsBili = false;
     m_playbackSources.clear();
     m_playback = {};
     // Deferred: account intent invalidation must not reenter submit before its command is emitted.
@@ -802,6 +818,26 @@ void BackendFacade::invalidatePlayback()
         if (generation == m_playbackGeneration)
             emit playbackChanged(m_playback);
     });
+}
+void BackendFacade::setAllowBiliSource(bool enabled)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_allowBiliSource == enabled)
+        return;
+    m_allowBiliSource = enabled;
+    if (!enabled && m_preloadAllowsBili) {
+        const auto selection = playbackSource(m_preloadGeneration);
+        if (!selection || selection->provider == domain::SourceProvider::Bilibili)
+            retirePreload(); // no fallback remains possible once NetEase was selected
+    }
+}
+void BackendFacade::retirePreload()
+{
+    if (m_preloadGeneration && !retiringPreload()) {
+        PlaybackCommand command;
+        command.action = PlaybackAction::Preload;
+        static_cast<void>(submitPlayback(command, true));
+    }
 }
 quint64 BackendFacade::playSong(domain::SongId song, domain::AudioQuality quality,
                                 domain::TransportIntent intent, bool permitBiliSource)
@@ -875,10 +911,12 @@ quint64 BackendFacade::setPlaybackVocals(quint64 generation, QList<domain::Vocal
     c.vocals = std::move(spans);
     return submitPlayback(c);
 }
-quint64 BackendFacade::submitPlayback(PlaybackCommand command)
+quint64 BackendFacade::submitPlayback(PlaybackCommand command, bool retire)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (m_state != BackendState::Ready || m_pending.size() >= 32 || !m_snapshot.token.isValid() ||
+    // Allow the single cancellation through the ordinary command cap; it acquires no media.
+    if (m_state != BackendState::Ready || (!retire && m_pending.size() >= 32) ||
+        !m_snapshot.token.isValid() ||
         (m_snapshot.phase != domain::SessionPhase::Guest &&
          m_snapshot.phase != domain::SessionPhase::Authenticated))
         return 0;
@@ -889,7 +927,8 @@ quint64 BackendFacade::submitPlayback(PlaybackCommand command)
           command.intent != domain::TransportIntent::Pause)))
         return 0;
     if (command.action == PlaybackAction::Preload &&
-        ((!command.query.song.value.isEmpty() && !domain::validMusicId(command.query.song.value)) ||
+        ((!retire && retiringPreload()) ||
+         (!command.query.song.value.isEmpty() && !domain::validMusicId(command.query.song.value)) ||
          domain::qualityName(command.query.quality).isEmpty() || !m_playbackGeneration))
         return 0;
     if (command.action == PlaybackAction::Seek &&
@@ -918,17 +957,24 @@ quint64 BackendFacade::submitPlayback(PlaybackCommand command)
     m_pending.insert(command.id);
     const bool replacing =
         command.action == PlaybackAction::Play || command.action == PlaybackAction::Stop;
-    if (replacing)
+    if (replacing) {
+        m_retiringPreloadCommand = m_retiringPreloadGeneration = 0;
         m_playbackSources.clear();
-    else if (command.action == PlaybackAction::Preload)
+    } else if (retire) {
+        m_retiringPreloadCommand = command.id;
+        m_retiringPreloadGeneration = m_preloadGeneration;
+    } else if (command.action == PlaybackAction::Preload) {
         m_playbackSources.remove(m_preloadGeneration);
-    if (replacing || command.action == PlaybackAction::Preload) {
+    }
+    if (replacing || (command.action == PlaybackAction::Preload && !retire)) {
         m_preloadGeneration = 0;
         m_preloadSong = {};
+        m_preloadAllowsBili = false;
     }
     if (command.action == PlaybackAction::Preload && !command.query.song.value.isEmpty()) {
         m_preloadGeneration = command.id;
         m_preloadSong = command.query.song;
+        m_preloadAllowsBili = command.query.allowBiliSource;
         command.next = {m_snapshot.token, command.id};
     }
     if (replacing) {
@@ -958,6 +1004,7 @@ void BackendFacade::deliverPlayback(PlaybackDelivery delivery)
         m_playbackSources.remove(m_playbackGeneration);
         m_playbackGeneration = std::exchange(m_preloadGeneration, 0); // played on into it
         m_preloadSong = {};
+        m_preloadAllowsBili = false;
     } else if (generation != m_playbackGeneration)
         return;
     m_playback = std::move(delivery.snapshot);

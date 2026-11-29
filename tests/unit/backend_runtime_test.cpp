@@ -41,6 +41,7 @@
 #include <QSettings>
 
 #include <QDir>
+#include <QEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -279,6 +280,8 @@ class BackendRuntimeTest : public QObject
     }
     void startLoginCloseRestore();
     void heartbeatRequestCanceledOnSessionChange();
+    void resumePositionRequiresTimeline_data();
+    void resumePositionRequiresTimeline();
     void musicQueriesThroughThread();
     void discoveryThroughThread();
     void libraryThroughThread();
@@ -305,6 +308,8 @@ class BackendRuntimeTest : public QObject
     void togetherHttpThroughThread();
     void biliLyricsAndCookieThroughThread_data();
     void biliLyricsAndCookieThroughThread();
+    void biliCredentialChangeRenewsLyrics_data();
+    void biliCredentialChangeRenewsLyrics();
     void playbackThroughThread_data();
     void playbackThroughThread();
     void gaplessAdvanceThroughThread_data();
@@ -335,6 +340,7 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread_data()
     QTest::newRow("subtitle-whitespace-netease") << 6;
     QTest::newRow("netease-lyric-error-is-final") << 7;
     QTest::newRow("stop-before-fallback-result") << 8;
+    QTest::newRow("retry-same-bili-selection") << 9;
 }
 
 void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
@@ -359,7 +365,8 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
     if (subtitleCase == 0)
         plans.prepend(
             Plan{R"({"code":200,"lrc":{"lyric":"[00:00]Cached NetEase text\n[00:02]"}})"});
-    const bool useNetease = subtitleCase == 1 || subtitleCase == 2 || subtitleCase >= 6;
+    const bool useNetease = subtitleCase == 1 || subtitleCase == 2 ||
+                            (subtitleCase >= 6 && subtitleCase <= 8);
     if (useNetease) {
         auto lyric = Plan{QJsonDocument(QJsonObject{
             {"code", 200}, {"lrc", QJsonObject{{"lyric", "[00:00.00]Netease\n[00:02.00]"}}}}).toJson()};
@@ -390,7 +397,7 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
             QJsonObject{{"from", 0}, {"to", 2}, {"content", "Subtitle"}}}}}).toJson());
         body.delayMs = 250;
         auto discovery = biliJson(QJsonDocument(QJsonObject{{"code", 0}, {"data", subtitle}}).toJson());
-        if (subtitleCase == 1 || subtitleCase >= 7)
+        if (subtitleCase == 1 || subtitleCase == 7 || subtitleCase == 8)
             discovery = biliJson("{\"code\":0,\"data\":{}}");
         if (subtitleCase == 2)
             body.body = "{\"body\":[]}";
@@ -402,8 +409,14 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
             discovery.error = QNetworkReply::ConnectionRefusedError;
         if (subtitleCase == 6)
             body.body = "{\"body\":[{\"from\":0,\"to\":2,\"content\":\"   \"}]}";
-        manager->plans = subtitleCase == 1 || subtitleCase >= 7 ? QList<Plan>{discovery}
-                                           : QList<Plan>{discovery, body};
+        manager->plans = subtitleCase == 1 || subtitleCase == 7 || subtitleCase == 8
+                             ? QList<Plan>{discovery}
+                             : QList<Plan>{discovery, body};
+        if (subtitleCase == 9) {
+            auto failure = discovery;
+            failure.error = QNetworkReply::ConnectionRefusedError;
+            manager->plans.prepend(failure);
+        }
         return manager;
     };
     BackendRuntime runtime(config, std::move(f));
@@ -414,6 +427,11 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
     QTRY_VERIFY(facade.snapshot().token.isValid());
     QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedIn);
     PlaybackObservationPublisher publisher(runtime.listening(), facade);
+    QSettings().setValue("lyrics/offsets", QStringList{"1=990"}); // ambiguous legacy offset
+    QSettings().setValue("lyrics/documentOffsets",
+                         QStringList{"netease:1=290", "bili:BV1testpage:456=610",
+                                     "bili:BV1testpage:457=820"});
+    QSignalSpy queries(&facade, &BackendFacade::musicRequested);
     UiPlaybackSnapshot playback;
     ui::BackendLyrics lyricsSource(runtime);
     if (subtitleCase == 0) {
@@ -468,7 +486,7 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
         QTRY_COMPARE(stopped.size(), 1);
         return;
     }
-    if ((subtitleCase >= 3 && !useNetease) || subtitleCase == 7) {
+    if ((subtitleCase >= 3 && subtitleCase <= 5) || subtitleCase == 7) {
         QTRY_COMPARE(runtime.listening().lyricsState(), domain::LyricsState::Failed);
         QTRY_COMPARE(shown.status(), ui::lyrics::Failed);
         QCOMPARE(state->requests.load(), useNetease ? 3 : 2);
@@ -476,7 +494,24 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
         QTRY_COMPARE(stopped.size(), 1);
         return;
     }
-    const QString expected = subtitleCase == 0 ? "Subtitle" : "Netease";
+    if (subtitleCase == 9) {
+        QTRY_COMPARE(runtime.listening().lyricsState(), domain::LyricsState::Failed);
+        QTRY_COMPARE(shown.status(), ui::lyrics::Failed);
+        const auto token = facade.playback().token;
+        const auto selected = facade.playbackSource(token.generation);
+        QVERIFY(selected && selected->bili);
+        queries.clear();
+        shown.retry();
+        QCOMPARE(shown.status(), ui::lyrics::Loading);
+        QTRY_COMPARE(queries.size(), 1);
+        const auto command = qvariant_cast<MusicCommand>(queries.first().first());
+        const auto* lyric = std::get_if<PlaybackLyricQuery>(&command.query);
+        QVERIFY(lyric);
+        QVERIFY(lyric->source == *selected);
+        QCOMPARE(facade.playback().token, token);
+        QCOMPARE(state->requests.load(), 2); // retry did not re-resolve audio or use NetEase
+    }
+    const QString expected = useNetease ? "Netease" : "Subtitle";
     QTRY_COMPARE(runtime.listening().lyricsState(), domain::LyricsState::Ready);
     QTRY_COMPARE(shown.status(), ui::lyrics::Ready);
     QCOMPARE(shown.lines()->rowCount(), 1);
@@ -491,6 +526,11 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
     QCOMPARE(runtime.listening().lyrics()->original.standard.lines.first().text, expected);
     QTRY_COMPARE(publisher.snapshot().documentStatus, domain::ObservationContentStatus::Ready);
     const auto exported = publisher.snapshot();
+    const qint64 offset = useNetease ? 290 : 610;
+    QCOMPARE(shown.offsetMs(), offset);
+    QCOMPARE(openedLater.offsetMs(), offset);
+    QCOMPARE(runtime.listening().lyricOffsetMs(), offset);
+    QTRY_COMPARE(publisher.snapshot().userOffsetMs, offset);
     const auto document = publisher.document(exported.binding, exported.lyricsRevision);
     QVERIFY(document);
     QCOMPARE(document->lyrics.original.standard.lines.first().text, expected);
@@ -523,7 +563,7 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
         QVERIFY(!settings.shareNowPlaying());
         ui::NowPlayingExport exporter(runtime);
         QSignalSpy failed(&exporter, &ui::NowPlayingExport::failed);
-        exporter.follow(&settings, &player, &shown);
+        exporter.follow(&settings, &player);
         const auto entries = [&] {
             return QDir(socketRoot.path() + "/com.guang233.Cirrus")
                 .entryList({"i-*"}, QDir::Dirs | QDir::NoDotAndDotDot);
@@ -613,7 +653,7 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
         QCOMPARE(state->requests.load(), reads);
     }
 #endif
-    QCOMPARE(state->requests.load(), 3);
+    QCOMPARE(state->requests.load(), subtitleCase == 9 ? 2 : 3);
     QCOMPARE(facade.playback().provider, domain::SourceProvider::Bilibili);
     runtime.clearBiliCookie();
     QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedOut);
@@ -621,6 +661,167 @@ void BackendRuntimeTest::biliLyricsAndCookieThroughThread()
     QTRY_COMPARE(stopped.size(), 1);
     QVERIFY(!state->records.contains("bilibili.cookie"));
     QCOMPARE(state->wrongThread.load(), 0);
+}
+
+void BackendRuntimeTest::biliCredentialChangeRenewsLyrics_data()
+{
+    QTest::addColumn<int>("scenario");
+    QTest::newRow("switch-with-pending-subtitle-body") << 0;
+    QTest::newRow("clear-with-pending-netease-fallback") << 1;
+    QTest::newRow("switch-with-visible-subtitle") << 2;
+}
+
+void BackendRuntimeTest::biliCredentialChangeRenewsLyrics()
+{
+    QFETCH(int, scenario);
+    const bool clear = scenario == 1;
+    const bool visible = scenario == 2;
+    struct LyricRequests {
+        std::atomic_int cookie{0};
+        std::atomic_int bodies{0};
+    };
+    class CredentialLyricsManager final : public FakeGetManager
+    {
+      public:
+        explicit CredentialLyricsManager(std::shared_ptr<LyricRequests> requests)
+            : m_requests(std::move(requests)) {}
+
+      protected:
+        QNetworkReply* createRequest(Operation op, const QNetworkRequest& request,
+                                     QIODevice* outgoing) override
+        {
+            auto* reply = FakeGetManager::createRequest(op, request, outgoing);
+            if (request.url().host() == QStringLiteral("api.bilibili.com")) {
+                const auto cookie = request.rawHeader("Cookie");
+                // Use explicit values so the assertion can distinguish anonymous from any
+                // unexpected cookie without transferring credentials between threads.
+                m_requests->cookie.store(cookie == "SESSDATA=old" ? 1 : cookie == "SESSDATA=new" ? 2
+                                                                    : cookie.isEmpty() ? 3 : -1);
+            } else {
+                ++m_requests->bodies;
+            }
+            return reply;
+        }
+
+      private:
+        std::shared_ptr<LyricRequests> m_requests;
+    };
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<SharedState>();
+    Gate gate;
+    const BackendConfig config{directory.filePath("state.sqlite"), "synthetic"};
+    seed(config.databasePath, *state);
+    state->records.insert("bilibili.cookie", "SESSDATA=old");
+    const auto permission = netease::detail::aes(
+        R"({"code":200,"data":[{"id":1,"code":404,"fee":1,"url":""}]})",
+        "e82ckenh8dichen8", EVP_aes_128_ecb(), true);
+    QVERIFY(permission);
+    QList<Plan> plans{Plan{*permission}, Plan{
+        R"({"code":200,"songs":[{"id":1,"name":"Song","dt":200000,"ar":[{"id":2,"name":"Artist"}]}]})"}};
+    if (clear) {
+        Plan oldFallback{R"({"code":200,"lrc":{"lyric":"[00:00.00]Stale fallback"}})"};
+        oldFallback.delayMs = -1;
+        plans.append(oldFallback);
+    }
+    auto f = factories(state, gate, std::move(plans));
+    f.playback = [] { return std::make_unique<FakePlaybackBackend>(); };
+    f.biliAccountHttp = [] {
+        auto manager = std::make_unique<FakeGetManager>();
+        manager->plans = {biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old"}})"),
+                          biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"new"}})")};
+        return manager;
+    };
+    f.biliStreamHttp = [] {
+        auto manager = std::make_unique<FakeGetManager>();
+        manager->plans = {biliJson(kBiliNav), biliJson(kBiliSearch),
+                          biliJson(kBiliView), biliJson(kBiliPlayUrlSized)};
+        return manager;
+    };
+    const auto lyricRequests = std::make_shared<LyricRequests>();
+    f.biliLyricsHttp = [lyricRequests, clear, visible] {
+        auto manager = std::make_unique<CredentialLyricsManager>(lyricRequests);
+        const auto discovery = biliJson(R"({"code":0,"data":{"subtitle":{"subtitles":[
+            {"lan":"zh-CN","subtitle_url":"//aisubtitle.hdslb.com/a.json"}]}}})");
+        if (clear) {
+            manager->plans.append(biliJson(R"({"code":0,"data":{}})"));
+        } else {
+            auto oldBody = biliJson(R"({"body":[{"from":0,"to":2,"content":"Old subtitle"}]})");
+            if (!visible)
+                oldBody.delayMs = -1;
+            manager->plans.append(discovery);
+            manager->plans.append(oldBody);
+        }
+        manager->plans.append(discovery);
+        manager->plans.append(biliJson(R"({"body":[{"from":0,"to":2,"content":"New subtitle"}]})"));
+        return manager;
+    };
+    BackendRuntime runtime(config, std::move(f));
+    auto& facade = runtime.facade();
+    auto& listening = runtime.listening();
+    UiPlaybackSnapshot snapshots;
+    ui::Player player(&snapshots, nullptr);
+    ui::BackendLyrics lyricsSource(runtime);
+    ui::CurrentLyrics shown(&lyricsSource, &player);
+    connect(&listening, &ListeningSession::playbackChanged, &player,
+            [&](domain::PlaybackSnapshot snapshot) {
+                ui::PlaybackSnapshot state;
+                state.current.key = snapshot.song.value;
+                state.generation = snapshot.token.generation;
+                state.provider = snapshot.provider == domain::SourceProvider::Bilibili
+                                     ? ui::playback::Bilibili : ui::playback::Netease;
+                state.status = snapshot.state == domain::PlaybackState::Resolving
+                                   ? ui::playback::Loading : ui::playback::Playing;
+                snapshots.publish(std::move(state));
+            });
+    QSignalSpy dispatched(&facade, &BackendFacade::playbackSourceSelected);
+    QSignalSpy stopped(&facade, &BackendFacade::stopped);
+    facade.start();
+    QTRY_COMPARE(facade.state(), BackendState::Ready);
+    QTRY_VERIFY(facade.snapshot().token.isValid());
+    QTRY_VERIFY(runtime.biliAccount().signedIn);
+    facade.setAllowBiliSource(true);
+    QVERIFY(listening.replaceQueue({{"1"}}));
+    QTRY_COMPARE(dispatched.size(), 1);
+    QTRY_COMPARE(lyricRequests->cookie.load(), 1);
+    if (clear)
+        QTRY_COMPARE(state->requests.load(), 3);
+    else
+        QTRY_COMPARE(lyricRequests->bodies.load(), 1);
+    QTRY_COMPARE(facade.playback().provider, domain::SourceProvider::Bilibili);
+    const auto token = facade.playback().token;
+    const auto initial = facade.playbackSource(token.generation);
+    QVERIFY(initial && initial->bili);
+    if (visible) {
+        QTRY_COMPARE(shown.status(), ui::lyrics::Ready);
+        QCOMPARE(shown.lines()->lines().first().text, QString("Old subtitle"));
+    } else {
+        QCOMPARE(listening.lyricsState(), domain::LyricsState::Loading);
+        QVERIFY(!listening.lyrics());
+    }
+
+    if (clear)
+        runtime.clearBiliCookie();
+    else
+        runtime.saveBiliCookie("SESSDATA=new");
+    QTRY_COMPARE(dispatched.size(), 2);
+    QTRY_COMPARE(lyricRequests->cookie.load(), clear ? 3 : 2);
+    QTRY_COMPARE(listening.lyricsState(), domain::LyricsState::Ready);
+    QTRY_COMPARE(runtime.biliAccount().status, clear ? domain::BiliAccountStatus::LoggedOut
+                                                     : domain::BiliAccountStatus::LoggedIn);
+    const auto refreshed = facade.playbackSource(token.generation);
+    QVERIFY(refreshed && refreshed->bili);
+    QCOMPARE(refreshed->token, token);
+    QCOMPARE(refreshed->bili->cid, initial->bili->cid);
+    QVERIFY(refreshed->biliCredentialEpoch > initial->biliCredentialEpoch);
+    const auto lyrics = listening.lyrics();
+    QVERIFY(lyrics && lyrics->biliSubtitle);
+    QCOMPARE(lyrics->original.standard.lines.first().text, QString("New subtitle"));
+    QTRY_COMPARE(shown.status(), ui::lyrics::Ready);
+    QCOMPARE(shown.lines()->lines().first().text, QString("New subtitle"));
+    facade.close();
+    QTRY_COMPARE(stopped.size(), 1);
 }
 
 void BackendRuntimeTest::playbackThroughThread_data()
@@ -1177,6 +1378,109 @@ void BackendRuntimeTest::startLoginCloseRestore()
     next.close();
     QTRY_COMPARE(closedAgain.size(), 1);
     QCOMPARE(state->requests.load(), 4); // QR key/check/identity + restored identity only
+}
+
+void BackendRuntimeTest::resumePositionRequiresTimeline_data()
+{
+    QTest::addColumn<QString>("savedTimeline");
+    QTest::addColumn<QString>("currentCid"); // empty: NetEase
+    QTest::addColumn<qint64>("previewStart");
+    QTest::addColumn<qint64>("expected");
+    QTest::newRow("old-unknown") << QString{} << QString{} << qint64(-1) << qint64(0);
+    QTest::newRow("bili-to-netease") << QString("bili:BV1testpage:456") << QString{}
+                                   << qint64(-1) << qint64(0);
+    QTest::newRow("netease-to-bili") << QString("netease:1") << QString("456")
+                                   << qint64(-1) << qint64(0);
+    QTest::newRow("different-page") << QString("bili:BV1testpage:456") << QString("457")
+                                   << qint64(-1) << qint64(0);
+    QTest::newRow("same-bili-page") << QString("bili:BV1testpage:456") << QString("456")
+                                   << qint64(-1) << qint64(13000);
+    QTest::newRow("full-to-preview") << QString("netease:1") << QString{}
+                                    << qint64(10000) << qint64(3000);
+    QTest::newRow("preview-to-full") << QString("netease:1") << QString{}
+                                    << qint64(-1) << qint64(13000);
+}
+
+void BackendRuntimeTest::resumePositionRequiresTimeline()
+{
+    QFETCH(QString, savedTimeline);
+    QFETCH(QString, currentCid);
+    QFETCH(qint64, previewStart);
+    QFETCH(qint64, expected);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<SharedState>();
+    Gate gate;
+    const BackendConfig config{directory.filePath("state.sqlite"), "synthetic-position"};
+    seed(config.databasePath, *state);
+    // Hold real transport outcomes; deliver the selected source and Ready on the owner
+    // thread to exercise the seek decision without device clocks or scheduling races.
+    auto f = factories(state, gate, QList<Plan>(10, Plan{"", 200, -1}));
+    f.playback = [] { return std::make_unique<FakePlaybackBackend>(); };
+    BackendRuntime runtime(config, std::move(f));
+    ui::BackendCatalog catalog(runtime);
+    ui::BackendPlayback playback(runtime, catalog);
+    auto& facade = runtime.facade();
+    auto& listening = runtime.listening();
+    QSignalSpy stopped(&facade, &BackendFacade::stopped);
+    QList<PlaybackCommand> commands;
+    connect(&facade, &BackendFacade::playbackRequested, &playback,
+            [&](PlaybackCommand command) { commands.append(command); });
+    facade.start();
+    QTRY_COMPARE(facade.state(), BackendState::Ready);
+    QTRY_VERIFY(facade.snapshot().token.isValid());
+    QVariantMap record{{"song", "1"}, {"positionMs", 13000}, {"durationMs", 60000},
+                       {"previewStartMs", previewStart < 0 && savedTimeline == "netease:1"
+                                              ? 10000 : -1}};
+    if (!savedTimeline.isEmpty())
+        record.insert("timeline", savedTimeline);
+    QSettings().setValue("playback/position/guest", record);
+    const auto id = QUuid::createUuid();
+    QVERIFY(listening.restoreQueue({{{id, {"1"}}}, id}, facade.snapshot(),
+                                   listening.intentRevision()));
+    QCOMPARE(playback.snapshot().positionMs,
+             savedTimeline.isEmpty() ? 0 : 13000 - qMax(record.value("previewStartMs").toInt(), 0));
+    if (savedTimeline.isEmpty())
+        QVERIFY(!playback.snapshot().seekable);
+    commands.clear();
+    playback.playPause();
+    QVERIFY(!commands.isEmpty());
+    const auto load = commands.first();
+    QCOMPARE(load.action, PlaybackAction::Play);
+    const auto provider = currentCid.isEmpty() ? domain::SourceProvider::Netease
+                                               : domain::SourceProvider::Bilibili;
+    const auto deliverReady = [&](const PlaybackCommand& command) {
+        domain::PlaybackSourceSelection source{command.token, {"1"}, provider, {}};
+        if (!currentCid.isEmpty())
+            source.bili = domain::BiliStreamMeta{"BV1testpage", currentCid, "30280", {}};
+        facade.deliverPlaybackSource(source);
+        domain::PlaybackSnapshot ready;
+        ready.token = command.token;
+        ready.song = source.song;
+        ready.provider = source.provider;
+        ready.state = domain::PlaybackState::Paused;
+        ready.seekable = true;
+        ready.durationMs = 60000;
+        if (previewStart >= 0)
+            ready.preview = domain::PreviewRange{previewStart, previewStart + 60000};
+        facade.deliverPlayback({command.generation, ready});
+        QCoreApplication::sendPostedEvents(&playback, QEvent::MetaCall);
+    };
+    const auto seeks = [&] {
+        QList<qint64> positions;
+        for (const auto& command : std::as_const(commands))
+            if (command.action == PlaybackAction::Seek)
+                positions.append(command.positionMs);
+        return positions;
+    };
+    deliverReady(load);
+    QCOMPARE(seeks(), expected ? QList<qint64>{expected} : QList<qint64>{});
+    // A restart keeps the actual current source (not the settings record's old one).
+    const auto saved = QSettings().value("playback/position/guest").toMap();
+    QCOMPARE(saved.value("timeline").toString(),
+             currentCid.isEmpty() ? QString("netease:1") : QString("bili:BV1testpage:") + currentCid);
+    facade.close();
+    QTRY_COMPARE(stopped.size(), 1);
 }
 
 void BackendRuntimeTest::heartbeatRequestCanceledOnSessionChange()

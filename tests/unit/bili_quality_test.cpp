@@ -123,9 +123,10 @@ class BiliPlayUrlTest : public QObject
     {
         const auto data = parse(cirrus::test::kProgressive);
         const auto mapping = mapPlayUrl(data);
-        QCOMPARE(mapping.result.streams.size(), 1);
-        QCOMPARE(mapping.result.streams.first().mimeType, QStringLiteral("video/mp4"));
-        QCOMPARE(mapping.result.streams.first().size, qint64(1250000));
+        QVERIFY(mapping.result.streams.isEmpty());
+        QVERIFY(mapping.progressive);
+        QCOMPARE(mapping.progressive->mimeType, QStringLiteral("video/mp4"));
+        QCOMPARE(mapping.progressive->size, qint64(1250000));
         QVERIFY(mapping.result.videoAvailable);
     }
 

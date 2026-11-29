@@ -124,6 +124,86 @@ class ListeningTest : public QObject
         h.selectSource(SourceProvider::Bilibili);
         QCOMPARE(h.music.size(), 1);
     }
+    void disablingBiliRebuildsPreloadWithoutReplayingCurrent_data()
+    {
+        QTest::addColumn<bool>("selected");
+        QTest::addColumn<bool>("advanced");
+        QTest::newRow("unresolved") << false << false;
+        QTest::newRow("selected-bili") << true << false;
+        QTest::newRow("advance-already-committed") << true << true;
+    }
+    void disablingBiliRebuildsPreloadWithoutReplayingCurrent()
+    {
+        QFETCH(bool, selected);
+        QFETCH(bool, advanced);
+        Harness h;
+        h.facade.setAllowBiliSource(true);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}}));
+        h.publish(PlaybackState::Playing);
+        const auto original = h.commands.last();
+        QVERIFY(original.action == PlaybackAction::Preload);
+        QVERIFY(original.query.allowBiliSource);
+        QCOMPARE(original.query.song.value, QString("2"));
+        if (selected)
+            h.facade.deliverPlaybackSource({original.next, original.query.song,
+                SourceProvider::Bilibili, BiliStreamMeta{"BV1testpage", "456", "30280", {}}});
+        h.facade.setAllowBiliSource(false);
+        const auto cancel = h.commands.last();
+        QVERIFY(cancel.action == PlaybackAction::Preload);
+        QVERIFY(cancel.query.song.value.isEmpty());
+        QCOMPARE(cancel.token, original.token);
+        QCOMPARE(h.player.playback().token, original.token);
+        if (advanced) {
+            PlaybackSnapshot next;
+            next.token = original.next;
+            next.song = original.query.song;
+            next.state = PlaybackState::Playing;
+            next.intent = TransportIntent::Play;
+            next.provider = SourceProvider::Bilibili;
+            h.facade.deliverPlayback({original.generation, next});
+            QCOMPARE(h.player.playback().token, original.next);
+        }
+        BackendEvent ack;
+        ack.kind = BackendEvent::Kind::Acknowledged;
+        ack.commandId = cancel.id;
+        ack.accepted = !advanced;
+        h.facade.deliver(ack);
+        if (advanced) {
+            // The first Playing snapshot for the adopted load starts its own preload cycle.
+            h.facade.deliverPlayback({original.generation, h.player.playback()});
+        }
+        const auto replacement = h.commands.last();
+        QVERIFY(replacement.action == PlaybackAction::Preload);
+        QCOMPARE(replacement.query.song.value, advanced ? QString("3") : QString("2"));
+        QVERIFY(!replacement.query.allowBiliSource);
+        QCOMPARE(replacement.token, advanced ? original.next : original.token);
+        QCOMPARE(h.plays(), 1);
+        if (!advanced) {
+            PlaybackSnapshot late;
+            late.token = original.next;
+            late.song = original.query.song;
+            late.state = PlaybackState::Playing;
+            h.facade.deliverPlayback({original.generation, late});
+            QCOMPARE(h.player.playback().token, original.token);
+        }
+    }
+
+    void disablingBiliLeavesAnAlreadySelectedNeteasePreloadInPlace()
+    {
+        Harness h;
+        h.facade.setAllowBiliSource(true);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}));
+        h.publish(PlaybackState::Playing);
+        const auto preload = h.commands.last();
+        QVERIFY(preload.action == PlaybackAction::Preload);
+        QVERIFY(preload.query.allowBiliSource);
+        h.facade.deliverPlaybackSource({preload.next, preload.query.song, SourceProvider::Netease});
+        const auto commands = h.commands.size();
+        h.facade.setAllowBiliSource(false);
+        QCOMPARE(h.commands.size(), commands);
+        QVERIFY(!h.facade.retiringPreload());
+    }
+
     void stagedQueueIsBoundToSessionBeforeFirstPlay()
     {
         Harness h;

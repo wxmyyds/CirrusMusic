@@ -510,6 +510,24 @@ class AudioStoreTest : public QObject
         QVERIFY(server.ranges.first().startsWith("bytes=" + QByteArray::number(Chunk * 2) + '-'));
     }
 
+    void cancelingPreloadDoesNotCancelSharedPlayback()
+    {
+        test::RangeServer server{noise(Chunk * 2, 60)};
+        auto s = store(server);
+        const auto media = biliSource(server.body);
+        s->prefetch(media, Chunk);
+        s->cancelPrefetch(media);
+        QCoreApplication::processEvents();
+        QVERIFY(server.requests.isEmpty());
+        s->prefetch(media, Chunk);
+        auto stream = s->open(media);
+        QVERIFY(stream);
+        s->cancelPrefetch(media);
+        auto read = readAsync(stream);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(read), 5000);
+        QCOMPARE(read.get(), server.body);
+    }
+
     void withoutMd5NothingIsKept()
     {
         test::RangeServer server{noise(Chunk * 2, 14)};
@@ -542,6 +560,74 @@ class AudioStoreTest : public QObject
         QTRY_VERIFY_WITH_TIMEOUT(ready(second), 5000);
         QCOMPARE(second.get(), server.body);
         QCOMPARE(server.ranges.size(), requests); // served from the cache, not downloaded again
+    }
+
+    void decodeInvalidationDetachesOldReadersAndPurgesMetadata()
+    {
+        test::RangeServer server{noise(Chunk * 2, 61)};
+        auto s = store(server);
+        const auto media = biliSource(server.body);
+        {
+            auto read = readAsync(s->open(media));
+            QTRY_VERIFY_WITH_TIMEOUT(ready(read), 5000);
+            QCOMPARE(read.get(), server.body);
+            settle(*s, server.body.size());
+        }
+        s.reset(); // restore the entry from disk, not from the original Download
+        s = store(server);
+        auto bad = s->open(media);
+        QVERIFY(bad);
+        QVERIFY(bad->complete());
+        auto shared = s->open(media);
+        QCOMPARE(shared->id(), bad->id());
+        s->keepAnalysis(media, "invalidated");
+        QCOMPARE(s->analysis(media), QByteArray("invalidated"));
+        bad->invalidateDecodedBytes();
+        QVERIFY(!shared->complete());
+        QVERIFY(shared->failure() == PlaybackError::Decode);
+        char byte{};
+        QCOMPARE(shared->read(0, &byte, 1), qint64(-1));
+        QVERIFY(s->analysis(media).isEmpty());
+        server.body = noise(Chunk * 2, 62); // same key/length; the CDN now serves good bytes
+        const auto before = server.requests.size();
+        auto reopened = s->open(media); // no event loop turn since invalidation
+        QVERIFY(reopened);
+        QVERIFY(reopened->id() != bad->id());
+        auto read = readAsync(reopened);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(read), 5000);
+        QCOMPARE(read.get(), server.body);
+        QVERIFY(server.requests.size() > before);
+        bad.reset();
+        shared.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(dataFiles(), 0, 5000);
+        reopened.reset();
+        auto newCache = s->open(media);
+        QVERIFY(newCache);
+        auto fresh = readAsync(newCache);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(fresh), 5000);
+        QCOMPARE(fresh.get(), server.body);
+        settle(*s, server.body.size());
+        QCOMPARE(dataFiles(), 1);
+    }
+
+    void cancelDoesNotInvalidateStreamAddressedBytes()
+    {
+        test::RangeServer server{noise(Chunk, 63)};
+        auto s = store(server);
+        const auto media = biliSource(server.body);
+        auto stream = s->open(media);
+        QVERIFY(stream);
+        auto read = readAsync(stream);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(read), 5000);
+        QCOMPARE(read.get(), server.body);
+        stream->cancel();
+        stream->invalidateDecodedBytes(); // the canceled handle cannot poison another reader
+        settle(*s, server.body.size());
+        const auto requests = server.requests.size();
+        auto again = readAsync(s->open(media));
+        QTRY_VERIFY_WITH_TIMEOUT(ready(again), 5000);
+        QCOMPARE(again.get(), server.body);
+        QCOMPARE(server.requests.size(), requests);
     }
 
     // Bilibili's CDN needs its Referer and User-Agent, and still never a Cookie.

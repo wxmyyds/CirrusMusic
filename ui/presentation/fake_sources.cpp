@@ -2826,6 +2826,11 @@ class FakeLyrics : public QObject, public LyricsSource
                                       [id]() { return Outcome<SongLyrics>{load(id)}; });
     }
 
+    Request retryLyrics(const QString& songKey, quint64, Reply<SongLyrics> reply) override
+    {
+        return lyrics(songKey, std::move(reply));
+    }
+
   private:
     static QList<TimedText> timed(const QJsonArray& array)
     {
@@ -2841,6 +2846,7 @@ class FakeLyrics : public QObject, public LyricsSource
     static SongLyrics load(const QString& id)
     {
         SongLyrics lyrics;
+        lyrics.documentKey = QStringLiteral("sample:") + id;
         if (id == QLatin1String("so-033")) {
             lyrics.instrumental = true;
             return lyrics;

@@ -207,6 +207,9 @@ void PlaybackCoordinator::dropNext()
     const auto next = *std::exchange(m_next, std::nullopt);
     if (next.request)
         m_resolver.cancel(next.request);
+    for (qsizetype i = m_refreshes.size(); i > 0; --i)
+        if (m_refreshes.at(i - 1).token == next.token)
+            m_resolver.cancel(m_refreshes.takeAt(i - 1).request);
     if (next.loaded)
         m_backend.preload({}, {});
 }
@@ -244,18 +247,22 @@ void PlaybackCoordinator::advance()
 void PlaybackCoordinator::expired(LoadToken token)
 {
     StreamQuery query;
-    if (token == m_snapshot.token)
+    const MediaSource* pinned = nullptr;
+    if (token == m_snapshot.token && m_source) {
         query = m_query;
-    else if (m_next && m_next->loaded && token == m_next->token)
+        pinned = &*m_source;
+    } else if (m_next && m_next->loaded && token == m_next->token) {
         query = m_next->query;
-    else
+        pinned = &m_next->source;
+    } else {
         return;
+    }
     for (const auto& refresh : m_refreshes)
         if (refresh.token == token)
             return; // already asking
     log::info(lcPlayback, "load.refresh",
               {{"token", token.generation}, {"song", query.song.value}});
-    const auto request = m_resolver.resolve(token.session, query);
+    const auto request = m_resolver.refresh(token.session, query, *pinned);
     if (request)
         m_refreshes.append({token, std::move(query), request});
 }

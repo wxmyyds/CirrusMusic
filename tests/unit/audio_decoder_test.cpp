@@ -145,6 +145,35 @@ class AudioDecoderTest : public QObject
         QCOMPARE(frames, ToneFrames);
     }
 
+    void malformedBilibiliContainerInvalidatesItsCache()
+    {
+        const auto good = fixture(QStringLiteral("tone_aac.m4a"));
+        QVERIFY(!good.isEmpty());
+        test::RangeServer server{QByteArray(good.size(), '\0')};
+        auto s = store(server);
+        MediaSource media{QUrl(QStringLiteral("https://cn.bilivideo.com/tone.m4s")), "high", "aac",
+                          good.size(), QDeadlineTimer(60000)};
+        media.provider = SourceProvider::Bilibili;
+        media.identity = StreamKey{"synthetic-invalid-mp4"};
+        auto stream = s->open(media);
+        QVERIFY(stream);
+        QVERIFY(!onThread([stream] {
+            AudioDecoder decoder;
+            return decoder.open(stream, QStringLiteral("aac"));
+        }));
+        QVERIFY(stream->failure() == PlaybackError::Decode);
+        const auto requests = server.requests.size();
+        server.body = good;
+        auto next = s->open(media);
+        QVERIFY(next);
+        QVERIFY(next->id() != stream->id());
+        QVERIFY(onThread([next] {
+            AudioDecoder decoder;
+            return decoder.open(next, QStringLiteral("aac")) && !decodeAll(decoder).empty();
+        }));
+        QVERIFY(server.requests.size() > requests);
+    }
+
     void decodesALocalFile_data() { decodesTheWholeFile_data(); }
     void decodesALocalFile()
     {

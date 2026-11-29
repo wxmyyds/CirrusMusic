@@ -65,6 +65,23 @@ quint64 ProviderRouter::resolve(SessionToken context, StreamQuery query)
     return id;
 }
 
+quint64 ProviderRouter::refresh(SessionToken context, StreamQuery query, const MediaSource& pinned)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_pending.size() >= 16)
+        return 0;
+    const bool bili = pinned.provider == SourceProvider::Bilibili;
+    auto& resolver = bili ? m_bili : m_netease;
+    const auto providerId = resolver.refresh(context, query, pinned);
+    if (!providerId)
+        return 0;
+    const auto id = ++m_nextId;
+    m_pending.insert(id, Pending{context, std::move(query), bili ? 0 : providerId,
+                                 bili ? providerId : 0, true});
+    (bili ? m_biliIds : m_neteaseIds).insert(providerId, id);
+    return id;
+}
+
 void ProviderRouter::neteaseDone(quint64 neteaseId, SessionToken context, StreamResult result)
 {
     const auto ours = m_neteaseIds.take(neteaseId);
@@ -83,7 +100,7 @@ void ProviderRouter::neteaseDone(quint64 neteaseId, SessionToken context, Stream
         finish(ours, context, PlaybackFailure{PlaybackError::InvalidResponse});
         return;
     }
-    if (!it->query.allowBiliSource || (!withheld(result) && !previewOnly(result))) {
+    if (it->refreshing || !it->query.allowBiliSource || (!withheld(result) && !previewOnly(result))) {
         finish(ours, context, std::move(result));
         return;
     }

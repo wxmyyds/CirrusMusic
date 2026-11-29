@@ -95,20 +95,36 @@ quint64 BiliApi::resolve(const SongTargetInfo& song, Quality preferred)
     request.preferred = preferred;
     request.queries = buildQueries(song);
     request.durationFilter = durationFilter(song.durationMs);
-    const auto id = request.id;
     if (request.queries.isEmpty()) {
+        const auto id = request.id;
         m_requests.insert(id, std::move(request));
-        QTimer::singleShot(0, this, [this, id] {
-            fail(id, QStringLiteral("empty-query"));
-        });
+        QTimer::singleShot(0, this, [this, id] { fail(id, QStringLiteral("empty-query")); });
         return id;
     }
-    // Reuse the cached WBI key and the anonymous cookie when they are still good; only the
-    // search/view/playurl requests then go out. Otherwise this request fetches its own (the
-    // shared caches make the next one skip straight to search).
+    return begin(std::move(request));
+}
+
+quint64 BiliApi::refresh(const QString& bvid, const QString& cid, const QString& streamId,
+                        const QString& streamKey)
+{
+    const auto page = cid.toLongLong();
+    if (m_requests.size() >= 16 || bvid.isEmpty() || page <= 0 || streamKey.isEmpty())
+        return 0;
+    Request request;
+    request.id = ++m_nextId;
+    request.bvid = bvid;
+    request.cid = page;
+    request.pinnedId = streamId;
+    request.pinnedKey = streamKey;
+    return begin(std::move(request));
+}
+
+quint64 BiliApi::begin(Request request)
+{
+    const auto id = request.id;
     const bool mixinFresh = !m_mixinKey.isEmpty() &&
                             QDateTime::currentMSecsSinceEpoch() - m_mixinAtMs < kMixinTtlMs;
-    request.stage = mixinFresh ? Stage::Search
+    request.stage = mixinFresh ? (request.pinnedKey.isEmpty() ? Stage::Search : Stage::PlayUrl)
                                : (effectiveCookie().isEmpty() ? Stage::Cookie : Stage::Mixin);
     m_requests.insert(id, std::move(request));
     QTimer::singleShot(0, this, [this, id] { issue(id); });
@@ -342,7 +358,7 @@ void BiliApi::onMixin(quint64 id, HttpOutcome outcome)
     auto it = m_requests.find(id);
     if (it == m_requests.end())
         return;
-    it->stage = Stage::Search;
+    it->stage = it->pinnedKey.isEmpty() ? Stage::Search : Stage::PlayUrl;
     issue(id);
 }
 
@@ -479,7 +495,31 @@ void BiliApi::onPlayUrl(quint64 id, HttpOutcome outcome)
         return;
     }
     const auto mapping = mapPlayUrl(data);
-    const auto stream = selectStream(mapping.result.streams, it->preferred);
+    std::optional<AudioStream> stream;
+    if (it->pinnedKey.isEmpty()) {
+        if (mapping.result.streams.isEmpty())
+            stream = mapping.progressive;
+        else
+            stream = selectStream(mapping.result.streams, it->preferred);
+    } else if (it->pinnedId.isEmpty()) {
+        // Only the single progressive file has a stable identity without a DASH ID.
+        if (mapping.progressive &&
+            streamKeyOf(*mapping.progressive, it->bvid, QString::number(it->cid)) == it->pinnedKey)
+            stream = mapping.progressive;
+    } else {
+        const auto cid = QString::number(it->cid);
+        for (const auto& candidate : mapping.result.streams) {
+            const auto streamId = candidate.id > 0 ? QString::number(candidate.id) : QString{};
+            if (streamId != it->pinnedId ||
+                streamKeyOf(candidate, it->bvid, cid) != it->pinnedKey)
+                continue;
+            if (stream) {
+                fail(id, QStringLiteral("ambiguous-track"));
+                return;
+            }
+            stream = candidate;
+        }
+    }
     if (!stream) {
         fail(id, QStringLiteral("no-audio"), needPermission);
         return;

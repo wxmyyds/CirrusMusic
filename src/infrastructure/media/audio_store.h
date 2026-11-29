@@ -32,6 +32,8 @@ struct AudioStreamState {
     qint64 activeEnd = 0;
     qint64 wanted = -1; // the reader's last position, a hint for the downloader
     std::optional<domain::PlaybackError> failure;
+    bool streamAddressedCache = false; // fixed before handing out handles
+    bool invalidBytes = false;
     [[nodiscard]] bool available(qint64 position) const; // lock held
     [[nodiscard]] bool complete() const;                 // lock held
 };
@@ -59,6 +61,7 @@ class AudioStream final : public ByteSource
     void clearInterrupt();
     [[nodiscard]] bool complete() const;
     [[nodiscard]] std::optional<domain::PlaybackError> failure() const override;
+    void invalidateDecodedBytes() override;
 
   private:
     friend class AudioStore;
@@ -108,6 +111,7 @@ class AudioStore : public QObject
                                       domain::PlaybackError* failure = nullptr);
     // Downloads the first `bytes` of `source` ahead of time (the next track).
     void prefetch(const domain::MediaSource& source, qint64 bytes);
+    void cancelPrefetch(const domain::MediaSource& source); // leaves other readers alone
     // A new signed address for the stream that asked for one (urlNeeded).
     void refresh(quint64 stream, QUrl url, QDeadlineTimer validUntil);
 
@@ -133,6 +137,7 @@ class AudioStore : public QObject
     struct Download;
     friend class AudioStream;
     void release(quint64 id);
+    void invalidateDecodedBytes(quint64 id);
     void want(quint64 id);
     void schedule(Download& download);
     void request(Download& download, qint64 start, qint64 end);
@@ -157,7 +162,7 @@ class AudioStore : public QObject
         qint64 lastUsed = 0;
     };
     [[nodiscard]] QList<Entry> entries(const QString& dir) const; // dir empty: every partition
-    Download* findByBase(const QString& base);
+    Download* findByBase(const QString& base) const;
 
     Options m_options;
     std::unique_ptr<QNetworkAccessManager> m_manager;

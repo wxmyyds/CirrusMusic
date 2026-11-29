@@ -164,6 +164,69 @@ class BiliLyricsTest : public QObject
         QTest::qWait(300);
         QCOMPARE(done.size(), 0);
     }
+    void credentialChangeCancelsQueuedDiscoveryAndSubtitleBody_data()
+    {
+        QTest::addColumn<int>("stage");
+        QTest::addColumn<QByteArray>("replacement");
+        QTest::newRow("before-dispatch-clear") << 0 << QByteArray{};
+        QTest::newRow("metadata-switch") << 1 << QByteArray("SESSDATA=new");
+        QTest::newRow("subtitle-body-clear") << 2 << QByteArray{};
+    }
+    void credentialChangeCancelsQueuedDiscoveryAndSubtitleBody()
+    {
+        QFETCH(int, stage);
+        QFETCH(QByteArray, replacement);
+        struct ObservedManager : test::FakeGetManager {
+            int aborts = 0;
+            QNetworkReply* createRequest(Operation op, const QNetworkRequest& request,
+                                         QIODevice* outgoing) override
+            {
+                auto* reply = FakeGetManager::createRequest(op, request, outgoing);
+                connect(reply, &QNetworkReply::finished, this, [this, reply] {
+                    if (reply->error() == QNetworkReply::OperationCanceledError)
+                        ++aborts;
+                });
+                return reply;
+            }
+        };
+        auto manager = std::make_unique<ObservedManager>();
+        auto* fake = manager.get();
+        auto oldDiscovery = test::biliJson(envelope(discovery("//aisubtitle.hdslb.com/old.json")));
+        auto oldBody = test::biliJson(R"({"body":[{"from":0,"to":3,"content":"stale"}]})");
+        if (stage == 1)
+            oldDiscovery.delayMs = -1;
+        oldBody.delayMs = -1;
+        if (stage > 0)
+            fake->plans.append(oldDiscovery);
+        if (stage == 2)
+            fake->plans.append(oldBody);
+        fake->plans.append(test::biliJson(envelope(discovery("//aisubtitle.hdslb.com/new.json"))));
+        fake->plans.append(test::biliJson(R"({"body":[{"from":0,"to":3,"content":"new"}]})"));
+        Lyrics lyrics(std::move(manager));
+        lyrics.setCookie("SESSDATA=old");
+        QSignalSpy done(&lyrics, &Lyrics::completed);
+        const auto selected = source();
+        const auto old = lyrics.request(selected);
+        QVERIFY(old);
+        if (stage)
+            QTRY_COMPARE(fake->requests.size(), stage);
+        lyrics.setCookie(replacement);
+        QCOMPARE(fake->aborts, stage ? 1 : 0);
+        const auto fresh = lyrics.request(selected);
+        QVERIFY(fresh && fresh != old);
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(fake->requests.size(), stage + 2);
+        QCOMPARE(fake->requests.at(stage).rawHeader("Cookie"), replacement);
+        QVERIFY(fake->requests.last().rawHeader("Cookie").isEmpty());
+        QCOMPARE(done.first().first().toULongLong(), fresh);
+        const auto result = qvariant_cast<MusicResult>(done.first().at(1));
+        QVERIFY(std::holds_alternative<SongLyrics>(result));
+        const auto& document = std::get<SongLyrics>(result);
+        QVERIFY(document.biliSubtitle);
+        QCOMPARE(document.biliSubtitle->bvid, selected.bili->bvid);
+        QCOMPARE(document.biliSubtitle->cid, selected.bili->cid);
+        QCOMPARE(document.original.standard.lines.first().text, QString("new"));
+    }
     void missingAndRiskControlAreFinal()
     {
         for (const bool risk : {false, true}) {

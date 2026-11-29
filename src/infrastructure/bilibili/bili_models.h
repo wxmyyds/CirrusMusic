@@ -20,6 +20,7 @@ struct AudioStream {
     QStringList candidates;
     qint64 size = 0;
     QByteArray md5; // 32 lowercase hex when the provider supplied one; never trusted blindly
+    bool progressive = false; // the single whole-file durl, not a DASH representation
 
     friend bool operator==(const AudioStream&, const AudioStream&) = default;
 };

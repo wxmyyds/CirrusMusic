@@ -13,6 +13,10 @@ class IStreamResolver : public QObject
     using QObject::QObject;
     // Nonzero request ID; completion is always deferred, with ORIGINAL context.
     virtual quint64 resolve(domain::SessionToken context, domain::StreamQuery query) = 0;
+    // Renew the accepted physical stream without restarting provider or page selection.
+    // The coordinator checks that the returned media identity is still the same.
+    virtual quint64 refresh(domain::SessionToken context, domain::StreamQuery query,
+                            const domain::MediaSource& pinned) = 0;
     virtual void cancel(quint64 id) = 0;
   signals:
     void completed(quint64 id, cirrus::domain::SessionToken context,

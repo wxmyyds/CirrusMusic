@@ -21,6 +21,9 @@ on:
       ref:
         type: string
         default: ''
+      concurrency_scope:
+        type: string
+        default: ''
       target:
         type: string
         default: all
@@ -32,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}-${{ inputs.target || 'all' }}-${{ inputs.architecture || 'all' }}
+  group: ci-${{ inputs.concurrency_scope || github.workflow }}-${{ inputs.ref || github.ref }}-${{ inputs.target || 'all' }}-${{ inputs.architecture || 'all' }}
   cancel-in-progress: true
 
 jobs:

@@ -1,4 +1,4 @@
-CIRRUS_EAC3_1 {
+CIRRUS_EAC3_2 {
     global: cirrus_eac3_*;
     local: *;
 };

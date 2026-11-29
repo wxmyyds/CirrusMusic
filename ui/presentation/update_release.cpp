@@ -52,14 +52,54 @@ bool isDownloadUrl(const QUrl& url, QStringView version, QStringView name)
                QStringLiteral("/wxmyyds/CirrusMusic/releases/download/v%1/%2").arg(version, name);
 }
 
-QString installerName(QStringView version, WindowsArchitecture architecture)
+Install installForPackage(QStringView package, bool windowsUninstaller)
 {
-    switch (architecture) {
-    case WindowsArchitecture::X86_64:
-        return QStringLiteral("Cirrus-%1-windows-x64-setup.exe").arg(version);
-    case WindowsArchitecture::Arm64:
-        return QStringLiteral("Cirrus-%1-windows-arm64-setup.exe").arg(version);
-    case WindowsArchitecture::Unknown:
+    if (package == u"arch")
+        return Install::Arch;
+    if (package == u"debian")
+        return Install::Deb;
+    if (package == u"fedora")
+        return Install::Fedora;
+    if (package == u"windows")
+        return windowsUninstaller ? Install::WindowsSetup : Install::WindowsZip;
+    if (package == u"macos")
+        return Install::MacDmg;
+    return Install::Development;
+}
+
+Architecture architectureForBuild(QStringView cpu)
+{
+    if (cpu == u"x86_64")
+        return Architecture::X86_64;
+    if (cpu == u"arm64" || cpu == u"aarch64")
+        return Architecture::Arm64;
+    return Architecture::Unknown;
+}
+
+QString packageFileName(QStringView version, Install install, Architecture architecture)
+{
+    if (architecture == Architecture::Unknown || version.isEmpty())
+        return {};
+    // The distribution-specific suffixes match the production Release manifest.
+    const bool arm64 = architecture == Architecture::Arm64;
+    const QStringView native = arm64 ? u"aarch64" : u"x86_64";
+    const QStringView debian = arm64 ? u"arm64" : u"amd64";
+    const QStringView windows = arm64 ? u"arm64" : u"x64";
+    const QStringView macos = arm64 ? u"arm64" : u"x86_64";
+    switch (install) {
+    case Install::Arch:
+        return QStringLiteral("cirrus-%1-1-%2.pkg.tar.zst").arg(version, native);
+    case Install::Deb:
+        return QStringLiteral("cirrus_%1_%2.deb").arg(version, debian);
+    case Install::Fedora:
+        return QStringLiteral("cirrus-%1-1.fc44.%2.rpm").arg(version, native);
+    case Install::WindowsSetup:
+        return QStringLiteral("Cirrus-%1-windows-%2-setup.exe").arg(version, windows);
+    case Install::WindowsZip:
+        return QStringLiteral("Cirrus-%1-windows-%2.zip").arg(version, windows);
+    case Install::MacDmg:
+        return QStringLiteral("Cirrus-%1-macos-%2.dmg").arg(version, macos);
+    case Install::Development:
         return {};
     }
     return {};
@@ -69,30 +109,31 @@ namespace
 {
 constexpr qint64 kMaximumInstallerBytes = 512LL * 1024 * 1024;
 
-std::optional<Asset> installerOf(const QJsonArray& assets, const QString& version,
-                                 WindowsArchitecture architecture)
+void selectPackage(Release& release, const QJsonArray& assets, Install install,
+                   Architecture architecture)
 {
-    const QString name = installerName(version, architecture);
+    const QString name = packageFileName(release.version, install, architecture);
     if (name.isEmpty())
-        return std::nullopt;
+        return;
     for (const auto& value : assets) {
         const QJsonObject object = value.toObject();
         if (object.value(QLatin1String("name")).toString() != name)
             continue;
-        Asset asset;
-        asset.name = name;
-        asset.url = QUrl(object.value(QLatin1String("browser_download_url")).toString());
-        asset.size = qint64(object.value(QLatin1String("size")).toDouble());
-        const QString digest = object.value(QLatin1String("digest")).toString();
-        static const QRegularExpression sha256(QStringLiteral("^sha256:([0-9a-f]{64})$"));
-        const auto match = sha256.match(digest);
-        if (!isDownloadUrl(asset.url, version, name) || asset.size <= 0 ||
-            asset.size > kMaximumInstallerBytes || !match.hasMatch())
-            return std::nullopt;
-        asset.sha256 = QByteArray::fromHex(match.captured(1).toLatin1());
-        return asset;
+        const QUrl url(object.value(QLatin1String("browser_download_url")).toString());
+        const auto size = object.value(QLatin1String("size")).toInteger();
+        if (!isDownloadUrl(url, release.version, name) || size <= 0)
+            return;
+        release.packageName = name;
+        if (install == Install::WindowsSetup && size <= kMaximumInstallerBytes) {
+            const QString digest = object.value(QLatin1String("digest")).toString();
+            static const QRegularExpression sha256(QStringLiteral("^sha256:([0-9a-f]{64})$"));
+            if (const auto match = sha256.match(digest); match.hasMatch()) {
+                release.installer = Asset{name, url, size,
+                                          QByteArray::fromHex(match.captured(1).toLatin1())};
+            }
+        }
+        return;
     }
-    return std::nullopt;
 }
 } // namespace
 
@@ -123,7 +164,8 @@ QString notesToPlainText(const QString& markdown)
     return text.trimmed();
 }
 
-std::optional<Release> parseRelease(const QByteArray& json, WindowsArchitecture architecture)
+std::optional<Release> parseRelease(const QByteArray& json, Install install,
+                                    Architecture architecture)
 {
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(json, &error);
@@ -147,8 +189,7 @@ std::optional<Release> parseRelease(const QByteArray& json, WindowsArchitecture 
         QDateTime::fromString(object.value(QLatin1String("published_at")).toString(), Qt::ISODate);
     if (!isReleasePage(release.page))
         return std::nullopt;
-    release.installer =
-        installerOf(object.value(QLatin1String("assets")).toArray(), release.version, architecture);
+    selectPackage(release, object.value(QLatin1String("assets")).toArray(), install, architecture);
     return release;
 }
 } // namespace cirrus::ui::updates

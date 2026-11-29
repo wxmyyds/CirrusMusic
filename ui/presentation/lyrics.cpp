@@ -167,6 +167,12 @@ CurrentLyrics::CurrentLyrics(LyricsSource* source, Player* player, QObject* pare
     : QObject(parent), m_source(source), m_player(player), m_lines(new LyricLinesModel(this))
 {
     loadOffsets();
+    if (m_source) {
+        m_source->onPlaybackLyricsReload(this, [this](quint64 generation) {
+            if (generation && generation == m_generation && m_status != lyrics::Loading)
+                load();
+        });
+    }
     connect(this, &CurrentLyrics::changed, this, &CurrentLyrics::shiftChanged);
     connect(this, &CurrentLyrics::offsetChanged, this, &CurrentLyrics::shiftChanged);
     connect(m_player, &Player::currentChanged, this, [this] {
@@ -185,11 +191,12 @@ CurrentLyrics::CurrentLyrics(LyricsSource* source, Player* player, QObject* pare
     load();
 }
 
-qint64 CurrentLyrics::offsetMs() const { return m_offsets.value(m_key, 0); }
+qint64 CurrentLyrics::offsetMs() const { return m_offsets.value(m_documentKey, 0); }
 
 namespace
 {
-constexpr auto kOffsetsKey = "lyrics/offsets";
+// Legacy song-only entries cannot distinguish NetEase lyrics from Bilibili subtitles.
+constexpr auto kOffsetsKey = "lyrics/documentOffsets";
 constexpr qsizetype kOffsetsKept = 500;
 } // namespace
 
@@ -199,7 +206,8 @@ void CurrentLyrics::loadOffsets()
     const QStringList saved = QSettings().value(QLatin1StringView(kOffsetsKey)).toStringList();
     for (const QString& entry : saved) {
         const QString key = entry.section(QLatin1Char('='), 0, 0);
-        const qint64 ms = entry.section(QLatin1Char('='), 1).toLongLong();
+        const qint64 ms = std::clamp<qint64>(entry.section(QLatin1Char('='), 1).toLongLong(),
+                                             -120000, 120000);
         if (!key.isEmpty() && ms != 0 && !m_offsets.contains(key)) {
             m_offsets.insert(key, ms);
             m_offsetOrder.append(key);
@@ -209,9 +217,9 @@ void CurrentLyrics::loadOffsets()
 
 void CurrentLyrics::saveOffsets()
 {
-    m_offsetOrder.removeAll(m_key);
-    if (m_offsets.contains(m_key))
-        m_offsetOrder.append(m_key);
+    m_offsetOrder.removeAll(m_documentKey);
+    if (m_offsets.contains(m_documentKey))
+        m_offsetOrder.append(m_documentKey);
     while (m_offsetOrder.size() > kOffsetsKept)
         m_offsets.remove(m_offsetOrder.takeFirst());
     QStringList saved;
@@ -236,21 +244,24 @@ QString CurrentLyrics::plainText(bool romanization, bool translation) const
 
 void CurrentLyrics::setOffset(qint64 offsetMs)
 {
-    if (m_key.isEmpty() || offsetMs == this->offsetMs())
+    offsetMs = std::clamp<qint64>(offsetMs, -120000, 120000);
+    if (m_documentKey.isEmpty() || offsetMs == this->offsetMs())
         return;
     if (offsetMs == 0)
-        m_offsets.remove(m_key);
+        m_offsets.remove(m_documentKey);
     else
-        m_offsets.insert(m_key, offsetMs);
+        m_offsets.insert(m_documentKey, offsetMs);
     saveOffsets();
+    m_source->setLyricOffset(m_generation, m_documentKey, offsetMs);
     emit offsetChanged();
     updateCurrent();
 }
 
 void CurrentLyrics::retry()
 {
-    if (m_status == lyrics::Failed)
-        load();
+    if (m_status == lyrics::Failed && m_player->generation() == m_generation &&
+        m_player->current().key == m_key && m_player->provider() == m_provider)
+        load(true);
 }
 
 void CurrentLyrics::setPositionMs(qint64 positionMs)
@@ -262,9 +273,10 @@ void CurrentLyrics::setPositionMs(qint64 positionMs)
     updateCurrent();
 }
 
-void CurrentLyrics::load()
+void CurrentLyrics::load(bool retry)
 {
     m_request.cancel();
+    m_documentKey.clear();
     m_key = m_player->current().key;
     m_generation = m_player->generation();
     m_provider = m_player->provider();
@@ -282,10 +294,12 @@ void CurrentLyrics::load()
         setStatus(lyrics::None);
     } else {
         setStatus(lyrics::Loading);
-        m_request = m_source->lyrics(m_key, [this](Outcome<SongLyrics> outcome) {
+        const auto reply = [this](Outcome<SongLyrics> outcome) {
             m_request.release();
             apply(outcome);
-        });
+        };
+        m_request = retry ? m_source->retryLyrics(m_key, m_generation, reply)
+                          : m_source->lyrics(m_key, reply);
     }
     // Notify only after retiring the old document; a subscriber must never see
     // the previous video's lines under the new playback identity.
@@ -313,6 +327,11 @@ void CurrentLyrics::apply(const Outcome<SongLyrics>& outcome)
     if (const LyricTrack* original = pick(lyrics.original, true))
         m_trackOffsetMs = original->offsetMs;
     m_timing = timing;
+    if (m_timing != lyrics::PlainText && !lyrics.instrumental && !lines.isEmpty()) {
+        m_documentKey = lyrics.documentKey;
+        if (!m_documentKey.isEmpty())
+            m_source->setLyricOffset(m_generation, m_documentKey, offsetMs());
+    }
     for (const ShownLine& line : lines) {
         m_hasTranslation = m_hasTranslation || !line.translation.isEmpty();
         m_hasRomanization = m_hasRomanization || !line.romanization.isEmpty();
@@ -320,6 +339,7 @@ void CurrentLyrics::apply(const Outcome<SongLyrics>& outcome)
         m_hasRuby = m_hasRuby || !line.ruby.isEmpty();
     }
     m_lines->reset(std::move(lines));
+    emit offsetChanged();
     if (lyrics.instrumental)
         setStatus(lyrics::Instrumental);
     else if (m_lines->rowCount() == 0)

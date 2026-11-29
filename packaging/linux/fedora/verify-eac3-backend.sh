@@ -12,9 +12,9 @@ if awk '$4 == "FUNC" || $7 == "UND" {print $8}' <<< "$symbols" | grep -Eq '^(av_
 fi
 exports=$(nm -D --defined-only --format=posix "$library" | awk '{print $1}')
 while IFS= read -r symbol; do
-    case "$symbol" in cirrus_eac3_*|CIRRUS_EAC3_1) ;; *) echo "Unexpected EAC3 export: $symbol" >&2; exit 1 ;; esac
+    case "$symbol" in cirrus_eac3_*|CIRRUS_EAC3_2) ;; *) echo "Unexpected EAC3 export: $symbol" >&2; exit 1 ;; esac
 done <<< "$exports"
 for symbol in create destroy sample_rate send receive reset; do
-    grep -E "^cirrus_eac3_${symbol}(@@CIRRUS_EAC3_1)?$" <<< "$exports" >/dev/null
+    grep -E "^cirrus_eac3_${symbol}@@CIRRUS_EAC3_2$" <<< "$exports" >/dev/null
 done
 printf 'Verified isolated Fedora EAC3 backend: %s\n%s\n' "$library" "$exports"

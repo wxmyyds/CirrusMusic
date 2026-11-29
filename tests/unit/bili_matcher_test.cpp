@@ -76,8 +76,8 @@ class BiliMatcherTest : public QObject
         VideoInfo video;
         video.title = QStringLiteral("Song Full Album");
         video.ownerName = QStringLiteral("Artist");
-        video.pages = {{111, 1, QStringLiteral("Song"), 200},
-                       {222, 2, QStringLiteral("Unrelated"), 30}};
+        video.pages = {{222, 1, QStringLiteral("Unrelated"), 200},
+                       {111, 2, QStringLiteral("  SONG!  "), 202}};
         const auto match = bestPage(song, item, video);
         QVERIFY(match.has_value());
         QCOMPARE(match->page.cid, qint64(111));

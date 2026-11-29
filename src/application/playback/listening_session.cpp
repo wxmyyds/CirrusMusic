@@ -15,7 +15,7 @@ namespace
 {
 bool sameSource(const PlaybackSourceSelection& a, const PlaybackSourceSelection& b)
 {
-    return a.token == b.token && a.song == b.song && a.provider == b.provider && a.bili == b.bili;
+    return a == b;
 }
 } // namespace
 ListeningSession::ListeningSession(BackendFacade& backend, QObject* parent)
@@ -23,6 +23,15 @@ ListeningSession::ListeningSession(BackendFacade& backend, QObject* parent)
 {
     Q_ASSERT(backend.thread() == thread());
     connect(&backend, &BackendFacade::playbackChanged, this, &ListeningSession::receive);
+    connect(&backend, &BackendFacade::preloadRetired, this, [this](quint64 generation) {
+        const QPointer<ListeningSession> guard(this);
+        if (m_preload && m_preload->generation == generation) {
+            m_preload.reset();
+            cancelPreloadLyrics();
+        }
+        if (guard)
+            refreshPreload();
+    });
     connect(&backend, &BackendFacade::playbackSourceSelected, this,
             &ListeningSession::sourceSelected);
     connect(&backend, &BackendFacade::acknowledged, this, [this] {
@@ -72,12 +81,12 @@ ListeningSession::ListeningSession(BackendFacade& backend, QObject* parent)
                 m_lyrics = *lyrics;
                 m_timeline.reset(*lyrics);
                 m_lyricsState = LyricsState::Ready;
+                emit lyricsChanged(m_lyricsState); // readers may restore this document's offset
+                if (!guard || revision != m_revision || sourceRevision != m_lyricSourceRevision)
+                    return;
                 // Where it's sung, for the transition out of it (docs/tasks/automix.md §7).
                 static_cast<void>(m_backend.setPlaybackVocals(m_playback.token.generation,
                                                               vocalSpans(*lyrics, m_userOffset)));
-                if (!guard || revision != m_revision || sourceRevision != m_lyricSourceRevision)
-                    return;
-                emit lyricsChanged(m_lyricsState);
                 if (guard && revision == m_revision && sourceRevision == m_lyricSourceRevision)
                     refreshCursors();
             });
@@ -127,6 +136,7 @@ void ListeningSession::cancelLyrics()
     ++m_lyricSourceRevision;
     m_lyrics.reset();
     m_timeline.clear();
+    m_userOffset = 0;
     m_lyricsState = LyricsState::None;
     const QPointer<ListeningSession> guard(this);
     cancelPreloadLyrics();
@@ -225,6 +235,7 @@ void ListeningSession::commit(PlaybackQueue candidate, TransportIntent intent, A
     ++m_lyricSourceRevision;
     m_lyrics.reset();
     m_timeline.clear();
+    m_userOffset = 0;
     m_lyricsState = LyricsState::Loading;
     const bool leaveFm = !fm && m_mode == ListeningMode::PersonalFm;
     m_restoredFm = false;
@@ -677,10 +688,8 @@ void ListeningSession::setBiliSourcePermitted(bool permit)
     if (permit == m_permitBiliSource)
         return;
     m_permitBiliSource = permit;
-    m_preload.reset();
-    cancelPreloadLyrics();
-    if (current())
-        static_cast<void>(m_backend.preloadSong({}, m_quality, false));
+    if (current() && m_preload)
+        m_backend.retirePreload();
     refreshPreload();
 }
 
@@ -690,62 +699,81 @@ void ListeningSession::requestLyrics()
         sourceSelected(*selection);
 }
 
+bool ListeningSession::retryLyrics(LoadToken expected)
+{
+    // An old UI must not retry a newer load (including another play of the same song).
+    if (m_token != expected || !current() || m_lyricsState != LyricsState::Failed || !m_lyricSource)
+        return false;
+    const auto selected = m_backend.playbackSource(expected.generation);
+    return selected && sameSource(*m_lyricSource, *selected) && requestCurrentLyrics(*selected, true);
+}
+
+bool ListeningSession::requestCurrentLyrics(const PlaybackSourceSelection& selection, bool retry)
+{
+    const auto entry = m_queue.current();
+    if (!entry || !entry->program.value.isEmpty() || selection.song != m_playback.song ||
+        m_terminalHandled || m_playback.state == PlaybackState::Failed ||
+        m_playback.state == PlaybackState::Empty ||
+        (!retry && m_lyricSource && sameSource(*m_lyricSource, selection)))
+        return false;
+    const auto revision = m_revision;
+    const QPointer<ListeningSession> guard(this);
+    auto* backend = &m_backend;
+    const bool replacing = m_lyricSource.has_value();
+    const auto old = std::exchange(m_lyricRequest, 0);
+    m_lyricSource = selection;
+    const auto sourceRevision = ++m_lyricSourceRevision;
+    m_lyrics.reset();
+    m_timeline.clear();
+    m_userOffset = 0;
+    const bool hadCursors = m_cursors != LyricCursors{};
+    m_cursors = {};
+    m_lyricsState = LyricsState::Loading;
+    const auto valid = [&] {
+        return guard && m_revision == revision && m_lyricSourceRevision == sourceRevision &&
+               current();
+    };
+    if (old)
+        backend->cancelMusic(old); // request id was retired before cancellation can reenter
+    if (!valid())
+        return false;
+    if (replacing)
+        static_cast<void>(backend->setPlaybackVocals(selection.token.generation, {}));
+    if (!valid())
+        return false;
+    emit lyricsChanged(m_lyricsState); // invalidate the published document before querying
+    if (!valid())
+        return false;
+    if (hadCursors)
+        emit cursorsChanged(m_cursors);
+    if (!valid())
+        return false;
+    const auto id = backend->playbackLyrics(selection.token.generation);
+    if (!valid()) {
+        if (id)
+            backend->cancelMusic(id);
+        return false;
+    }
+    m_lyricRequest = id;
+    if (!id) {
+        m_lyricsState = LyricsState::Failed;
+        emit lyricsChanged(m_lyricsState);
+    }
+    return id != 0;
+}
+
 void ListeningSession::sourceSelected(PlaybackSourceSelection selection)
 {
     const auto selected = m_backend.playbackSource(selection.token.generation);
     if (!current() || !selected || !sameSource(selection, *selected))
         return;
+    if (selection.token == m_token) {
+        requestCurrentLyrics(selection);
+        return;
+    }
     const auto revision = m_revision;
     const QPointer<ListeningSession> guard(this);
     auto* backend = &m_backend; // facade outlives this session, including reentrant deletion
-    if (selection.token == m_token) {
-        const auto entry = m_queue.current();
-        if (!entry || !entry->program.value.isEmpty() || selection.song != m_playback.song ||
-            m_terminalHandled || m_playback.state == PlaybackState::Failed ||
-            m_playback.state == PlaybackState::Empty ||
-            (m_lyricSource && sameSource(*m_lyricSource, selection)))
-            return;
-        const bool replacing = m_lyricSource.has_value();
-        const auto old = std::exchange(m_lyricRequest, 0);
-        m_lyricSource = selection;
-        const auto sourceRevision = ++m_lyricSourceRevision;
-        m_lyrics.reset();
-        m_timeline.clear();
-        const bool hadCursors = m_cursors != LyricCursors{};
-        m_cursors = {};
-        m_lyricsState = LyricsState::Loading;
-        const auto valid = [&] {
-            return guard && m_revision == revision && m_lyricSourceRevision == sourceRevision &&
-                   current();
-        };
-        if (old)
-            backend->cancelMusic(old); // request id was retired before cancellation can reenter
-        if (!valid())
-            return;
-        if (replacing)
-            static_cast<void>(backend->setPlaybackVocals(selection.token.generation, {}));
-        if (!valid())
-            return;
-        emit lyricsChanged(m_lyricsState); // invalidate the published document before querying
-        if (!valid())
-            return;
-        if (hadCursors)
-            emit cursorsChanged(m_cursors);
-        if (!valid())
-            return;
-        const auto id = backend->playbackLyrics(selection.token.generation);
-        if (!valid()) {
-            if (id)
-                backend->cancelMusic(id);
-            return;
-        }
-        m_lyricRequest = id;
-        if (!id) {
-            m_lyricsState = LyricsState::Failed;
-            emit lyricsChanged(m_lyricsState);
-        }
-        return;
-    }
     const auto entry = m_preload ? m_preload->queue.current() : std::nullopt;
     if (!m_preload || (!m_preload->fromFm && (!entry || !entry->program.value.isEmpty())) ||
         selection.token.generation != m_preload->generation ||
@@ -901,6 +929,8 @@ void ListeningSession::stopForFailures(quint64 revision)
 
 void ListeningSession::refreshPreload()
 {
+    if (m_backend.retiringPreload())
+        return; // keep the candidate available for an advance preceding the worker's ack
     if (m_preloadChecked && current() && m_mode == ListeningMode::PersonalFm) {
         refreshFmPreload();
         return;
@@ -934,13 +964,11 @@ void ListeningSession::requestPreload(SongId song, QUuid entry, PlaybackQueue qu
         return;
     }
     const auto nextEntry = queue.current();
-    const auto id = m_backend.preloadSong(
-        song, m_quality,
-        m_permitBiliSource && (fromFm || (nextEntry && nextEntry->program.value.isEmpty())));
-    if (!id) {
-        m_preload.reset();
-        return;
-    }
+    const bool permit =
+        m_permitBiliSource && (fromFm || (nextEntry && nextEntry->program.value.isEmpty()));
+    const auto id = m_backend.preloadSong(song, m_quality, permit);
+    if (!id)
+        return; // rejected locally; the old preload has not been retired
     m_preload = Preload{id, entry, song, std::move(queue), fromFm};
     // Its lyrics too: where it's sung, for the transition into it.
     cancelPreloadLyrics();

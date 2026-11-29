@@ -217,4 +217,22 @@ QString qualityKeyOf(const AudioStream& stream)
     return QStringLiteral("low");
 }
 
+QString streamKeyOf(const AudioStream& stream, const QString& bvid, const QString& cid)
+{
+    const auto tag = normalizedTag(stream);
+    QString part;
+    if (stream.id > 0) {
+        part = QStringLiteral("id-") + QString::number(stream.id);
+        if (!tag.isEmpty())
+            part += QStringLiteral("-tag-") + tag;
+    } else if (!tag.isEmpty()) {
+        part = QStringLiteral("tag-") + tag;
+    } else {
+        const auto prefix = stream.progressive ? QStringLiteral("progressive-")
+                                               : QStringLiteral("quality-");
+        part = prefix + qualityKeyOf(stream) + u'-' + QString::number(stream.bitrateKbps);
+    }
+    return QStringLiteral("bili-auto-") + bvid + u'-' + cid + u'-' + part;
+}
+
 } // namespace cirrus::bilibili

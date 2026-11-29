@@ -209,8 +209,7 @@ int main(int argc, char* argv[])
     desktop.setShutdown(
         [&backend](std::function<void()> done) { backend.shutdown(std::move(done)); });
     // What is playing, for desktop lyrics and status bars, while the user lets it (Linux).
-    backend.nowPlaying().follow(presentation->settings(), presentation->player(),
-                                presentation->lyrics());
+    backend.nowPlaying().follow(presentation->settings(), presentation->player());
     // A backend that did not start is told as such (App.startupProblem), not as offline.
     QObject::connect(&backend.runtime().facade(), &cirrus::application::BackendFacade::started,
                      presentation, [presentation](cirrus::application::StartupError error) {

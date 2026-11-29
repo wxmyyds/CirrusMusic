@@ -121,7 +121,7 @@ target_compile_definitions(appCirrusMusic PRIVATE CIRRUS_VERSION="${PROJECT_VERS
 # The package this build goes into (docs/tasks/update-check.md §6): linux (the deb and
 # the AppImage), windows (the installer and the zip), macos (the dmg), aur; empty for
 # development builds, which never check for updates on their own.
-set(CIRRUS_PACKAGE "" CACHE STRING "Package of this build: linux, windows, macos, aur or empty")
+set(CIRRUS_PACKAGE "" CACHE STRING "Package of this build: arch, debian, fedora, windows, macos or empty")
 target_compile_definitions(appCirrusMusic PRIVATE CIRRUS_PACKAGE="${CIRRUS_PACKAGE}")
 # The commit, for the log's session header (docs/tasks/logging.md §6): checked at every
 # build; the header only changes (and main.cpp only rebuilds) when the commit does.

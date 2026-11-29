@@ -191,5 +191,18 @@ quint64 StreamResolver::resolve(SessionToken context, StreamQuery query)
     m_pending.insert(id, std::move(pending));
     return id;
 }
+quint64 StreamResolver::refresh(SessionToken context, StreamQuery query, const MediaSource& pinned)
+{
+    if (pinned.provider != SourceProvider::Netease)
+        return 0;
+    // Ask for the previously accepted quality (which may differ from the original preference).
+    for (const auto quality : {AudioQuality::Standard, AudioQuality::Exhigh, AudioQuality::Lossless,
+                               AudioQuality::HiRes})
+        if (qualityName(quality) == pinned.actualQuality) {
+            query.quality = quality;
+            break;
+        }
+    return resolve(context, std::move(query));
+}
 void StreamResolver::cancel(quint64 id) { m_client.cancel(id); }
 } // namespace cirrus::netease

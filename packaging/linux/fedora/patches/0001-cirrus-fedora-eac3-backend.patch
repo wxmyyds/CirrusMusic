@@ -59,17 +59,19 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
      swr_free(&m_convert);
      av_frame_free(&m_frame);
      av_packet_free(&m_packet);
-@@ -161,22 +165,34 @@
+@@ -165,24 +169,36 @@
          if (int(i) != m_streamIndex)
              m_format->streams[i]->discard = AVDISCARD_ALL;
      const AVStream* audio = m_format->streams[m_streamIndex];
 -    const AVCodec* codec = avcodec_find_decoder(expected);
 -    m_codec = codec ? avcodec_alloc_context3(codec) : nullptr;
--    if (!m_codec || avcodec_parameters_to_context(m_codec, audio->codecpar) < 0 ||
--        avcodec_open2(m_codec, codec, nullptr) < 0 || m_codec->sample_rate <= 0 ||
+-    const int parameters = m_codec ? avcodec_parameters_to_context(m_codec, audio->codecpar)
+-                                   : AVERROR(ENOMEM);
+-    const int codecOpened = parameters < 0 ? parameters : avcodec_open2(m_codec, codec, nullptr);
+-    if (codecOpened < 0 || m_codec->sample_rate <= 0 ||
 -        m_codec->sample_rate > 768000 || m_codec->ch_layout.nb_channels <= 0 ||
 -        m_codec->ch_layout.nb_channels > 8) {
--        failWith(PlaybackError::Decode);
+-        failWith(PlaybackError::Decode, codecOpened);
 -        return false;
 -    }
 -    m_rate = m_codec->sample_rate;
@@ -92,11 +94,13 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
 +    } else {
 +        const AVCodec* codec = avcodec_find_decoder(expected);
 +        m_codec = codec ? avcodec_alloc_context3(codec) : nullptr;
-+        if (!m_codec || avcodec_parameters_to_context(m_codec, audio->codecpar) < 0 ||
-+            avcodec_open2(m_codec, codec, nullptr) < 0 || m_codec->sample_rate <= 0 ||
++        const int parameters = m_codec ? avcodec_parameters_to_context(m_codec, audio->codecpar)
++                                       : AVERROR(ENOMEM);
++        const int codecOpened = parameters < 0 ? parameters : avcodec_open2(m_codec, codec, nullptr);
++        if (codecOpened < 0 || m_codec->sample_rate <= 0 ||
 +            m_codec->sample_rate > 768000 || m_codec->ch_layout.nb_channels <= 0 ||
 +            m_codec->ch_layout.nb_channels > 8) {
-+            failWith(PlaybackError::Decode);
++            failWith(PlaybackError::Decode, codecOpened);
 +            return false;
 +        }
 +        m_rate = m_codec->sample_rate;
@@ -110,7 +114,7 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
      }
      m_packet = av_packet_alloc();
      m_frame = av_frame_alloc();
-@@ -197,6 +213,12 @@
+@@ -203,6 +219,12 @@
  
  void AudioDecoder::convert(const AVFrame* frame, qint64 skip)
  {
@@ -123,7 +127,7 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
      const int count = swr_get_out_samples(m_convert, frame->nb_samples);
      if (count <= 0)
          return;
-@@ -217,17 +239,22 @@
+@@ -223,17 +245,22 @@
  bool AudioDecoder::decodeSome()
  {
      while (!m_error && !m_interrupted) {
@@ -149,8 +153,9 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
                          av_frame_unref(m_frame);
                          continue;
                      }
-@@ -255,11 +282,15 @@
-             return false; // the stream failed or was interrupted under the demuxer
+@@ -263,12 +290,16 @@
+         if (read == AVERROR_INVALIDDATA)
+             m_stream->invalidateDecodedBytes();
          if (read < 0) {
              m_inputDone = true;
 -            avcodec_send_packet(m_codec, nullptr); // drain
@@ -167,7 +172,7 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
              // A damaged frame is skipped, as players do; anything else is fatal.
              if (sent < 0 && sent != AVERROR_INVALIDDATA && sent != AVERROR(EAGAIN)) {
                  av_packet_unref(m_packet);
-@@ -319,8 +350,12 @@
+@@ -329,8 +360,12 @@
      m_format->flags &= ~AVFMT_FLAG_FAST_SEEK;
      if (sought < 0 || m_interrupted)
          return false;
@@ -193,7 +198,20 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
 +include("${PROJECT_SOURCE_DIR}/packaging/linux/fedora/eac3-backend.cmake")
 --- a/tests/unit/audio_decoder_test.cpp
 +++ b/tests/unit/audio_decoder_test.cpp
-@@ -98,16 +98,25 @@
+@@ -1,4 +1,12 @@
+ #include "../support/fake_range_http.h"
++#include "../../packaging/linux/fedora/fedora_eac3_codec.h"
++extern "C" {
++#include <libavcodec/packet.h>
++#include <libavformat/avformat.h>
++#include <libavutil/error.h>
++#include <libavutil/intreadwrite.h>
++#include <libavutil/mathematics.h>
++}
+ #include "infrastructure/media/audio_decoder.h"
+ #include "infrastructure/media/audio_store.h"
+ #include "infrastructure/media/byte_source.h"
+@@ -99,16 +107,95 @@
          auto s = store(server);
          auto stream = s->open(source(server.body, format));
          QVERIFY(stream);
@@ -219,5 +237,85 @@ Apply only to the Cirrus Fedora build worktree. FFmpeg sources are unmodified.
 +        qInfo().noquote() << "Fedora decoder route:" << format
 +                          << (builtin ? "private-eac3" : "system-ffmpeg");
      }
++
++    void eac3PreservesPacketTrimAndDiscard()
++    {
++        using cirrus::media::FedoraEac3Decoder;
++        AVFormatContext* raw = nullptr;
++        QCOMPARE(avformat_open_input(&raw, AUDIO_FIXTURES "/tone_eac3.m4a", nullptr, nullptr), 0);
++        const auto close = [](AVFormatContext* format) { avformat_close_input(&format); };
++        const std::unique_ptr<AVFormatContext, decltype(close)> format(raw, close);
++        const int streamIndex = av_find_best_stream(raw, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
++        QVERIFY(streamIndex >= 0);
++        const AVStream* stream = raw->streams[streamIndex];
++        QCOMPARE(stream->codecpar->codec_id, AV_CODEC_ID_EAC3);
++        const auto create = [stream] {
++            return FedoraEac3Decoder::create(stream->codecpar, stream->time_base.num,
++                                             stream->time_base.den);
++        };
++        const auto baseline = create();
++        const auto trimmed = create();
++        QVERIFY(baseline && trimmed);
++        QCOMPARE(baseline->sampleRate(), 44100);
++
++        const auto free = [](AVPacket* packet) { av_packet_free(&packet); };
++        const std::unique_ptr<AVPacket, decltype(free)> packet(av_packet_alloc(), free);
++        QVERIFY(packet);
++        constexpr size_t FrameSamples = 1536;
++        constexpr uint32_t Skip = 137;
++        constexpr uint32_t Padding = 89;
++        // Decode the same packet sequence through two fresh decoders. Control the
++        // edit metadata directly so the test does not depend on MOV demuxer heuristics.
++        for (int index = 0; index < 3;) {
++            QCOMPARE(av_read_frame(raw, packet.get()), 0);
++            if (packet->stream_index != streamIndex) {
++                av_packet_unref(packet.get());
++                continue;
++            }
++            packet->flags &= ~AV_PKT_FLAG_DISCARD;
++            av_packet_free_side_data(packet.get());
++            QCOMPARE(baseline->send(packet.get()), 0);
++            QCOMPARE(baseline->receive(), 0);
++            QCOMPARE(baseline->samples().size(), FrameSamples * 2);
++            QCOMPARE(baseline->receive(), AVERROR(EAGAIN));
++
++            if (index == 0) {
++                auto* side = av_packet_new_side_data(packet.get(), AV_PKT_DATA_SKIP_SAMPLES, 10);
++                QVERIFY(side);
++                AV_WL32(side, Skip);
++                AV_WL32(side + 4, Padding);
++                side[8] = 0;
++                side[9] = 0;
++            } else if (index == 1) {
++                packet->flags |= AV_PKT_FLAG_DISCARD;
++            }
++            QCOMPARE(trimmed->send(packet.get()), 0);
++            if (index != 1) {
++                const size_t start = index == 0 ? Skip : 0;
++                const size_t end = index == 0 ? Padding : 0;
++                QCOMPARE(trimmed->receive(), 0);
++                QCOMPARE(trimmed->samples().size(), (FrameSamples - start - end) * 2);
++                for (size_t i = 0; i < trimmed->samples().size(); ++i)
++                    QCOMPARE(trimmed->samples()[i], baseline->samples()[i + start * 2]);
++                QVERIFY(baseline->pts() != AV_NOPTS_VALUE);
++                const auto advance = av_rescale_q(int64_t(start), {1, baseline->sampleRate()},
++                                                  stream->time_base);
++                QCOMPARE(trimmed->pts(), baseline->pts() + advance);
++            }
++            QCOMPARE(trimmed->receive(), AVERROR(EAGAIN));
++            av_packet_unref(packet.get());
++            ++index;
++        }
++    }
      void decodesTheWholeFile()
      {
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -144,6 +144,7 @@
+ 
+ qt_add_executable(tst_audio_decoder unit/audio_decoder_test.cpp)
+ target_link_libraries(tst_audio_decoder PRIVATE cirrus_media Qt6::Test)
++target_link_libraries(tst_audio_decoder PRIVATE PkgConfig::CIRRUS_FFMPEG)
+ target_compile_definitions(tst_audio_decoder PRIVATE AUDIO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/audio")
+ add_test(NAME audio_decoder COMMAND tst_audio_decoder)
+ set_tests_properties(audio_decoder PROPERTIES TIMEOUT 60)

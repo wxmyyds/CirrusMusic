@@ -387,6 +387,7 @@ struct SongLyrics {
     LanguageLyrics romanization;
     bool noLyric = false;      // the provider says there are none
     bool instrumental = false; // the provider says it is instrumental
+    QString documentKey;       // identity of the timed document, independent of audio source
 };
 
 } // namespace cirrus::ui

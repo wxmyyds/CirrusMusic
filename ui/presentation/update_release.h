@@ -13,7 +13,11 @@ namespace cirrus::ui::updates
 // The pure parts of the update check (docs/tasks/update-check.md): no network, so they
 // are tested on their own.
 
-enum class WindowsArchitecture { Unknown, X86_64, Arm64 };
+enum class Architecture { Unknown, X86_64, Arm64 };
+enum class Install { Development, Arch, Deb, Fedora, WindowsSetup, WindowsZip, MacDmg };
+
+Install installForPackage(QStringView package, bool windowsUninstaller);
+Architecture architectureForBuild(QStringView cpu);
 
 // A file of a release that the app downloads itself: the Windows installer.
 struct Asset {
@@ -30,6 +34,7 @@ struct Release {
     QString notes;   // its body (the CHANGELOG section) as plain text
     QUrl page;       // the release page on github.com
     QDateTime published;
+    QString packageName; // Matching release asset for this install and architecture, if present.
     // The Windows installer, when the release has one with a size and a sha256 digest.
     std::optional<Asset> installer;
 };
@@ -41,16 +46,17 @@ std::optional<std::array<int, 3>> parseVersion(QStringView text);
 bool isNewer(QStringView latest, QStringView current);
 // GitHub's latest-release JSON; nullopt when it is malformed, a draft, a pre-release,
 // has no usable version or its page is not the project's (isReleasePage).
-std::optional<Release> parseRelease(const QByteArray& json, WindowsArchitecture architecture);
+std::optional<Release> parseRelease(const QByteArray& json, Install install,
+                                    Architecture architecture);
 // A release page of the project on GitHub (https only): the only page the app opens
 // for an update.
 bool isReleasePage(const QUrl& url);
 // The address of a release file of the project on GitHub (https only, the tag's own):
 // the only place the app downloads an update from.
 bool isDownloadUrl(const QUrl& url, QStringView version, QStringView name);
-// The Windows installer's file name for a version and application build architecture.
-// Unknown architectures have no installer name and never select an asset.
-QString installerName(QStringView version, WindowsArchitecture architecture);
+// The published asset name for this package and application build architecture.
+// Development builds and unknown architectures never select an asset.
+QString packageFileName(QStringView version, Install install, Architecture architecture);
 // The release notes (GitHub Markdown, the CHANGELOG's style) as plain text for a
 // selectable text block: headings as their text, list items as "• ", links as their
 // text, emphasis and code marks dropped; no HTML ever reaches the UI.

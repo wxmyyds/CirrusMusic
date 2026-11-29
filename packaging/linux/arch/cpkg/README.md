@@ -9,9 +9,9 @@
 
 Release 使用 `packages: write` 的工作流令牌发布到 `ghcr.io/wxmyyds/cirrus`，无需个人令牌或跨仓库 Actions 写权限。包目录与 OCI 读取协议由 `arch-cloud-pkgs` 维护。两个架构使用同一版本的 OCI index，cpkg 按本机架构选择并验证对应包，不改选其他架构。
 
-正式发布只使用包仓库 `main`。整体验证可以设置 `publish=false`、`cpkg_ref=<包仓库验证分支或提交>`：仍验证两个实际包及 OCI 元数据，不写入 GHCR，也不发布 GitHub Release。
+正式发布只使用包仓库 `main`。在编译前检查发布器和 Cirrus 目录，并锁定包仓库提交。整体验证可以设置 `publish=false`、`cpkg_ref=<包仓库验证分支或提交>`：两个实际包及 OCI 元数据由只读 job 验证，不向脚本传递发布令牌。
 
-GHCR 新包默认是 Private，需要包所有者首次将 Cirrus 包设置为 Public。正式发布会检查匿名拉取；被拒绝时明确失败。设置为 Public 后重跑失败的发布 job 即可使用原运行的包继续，不需要重建或修改版本内容。
+GHCR 新包默认是 Private，需要包所有者首次将 Cirrus 包设置为 Public。正式发布会检查匿名拉取；被拒绝时明确失败。设置为 Public 后重跑失败的发布 job，会从已核对的 GitHub Release 草稿恢复原包，即使 Actions 产物已经过期；不会尝试重建或修改已有 OCI 版本。
 
 需要先安装支持 OCI index 的 cpkg 版本，再使用：
 

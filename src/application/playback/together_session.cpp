@@ -66,13 +66,17 @@ TogetherSession::TogetherSession(BackendFacade& facade, ListeningSession& player
                     live->provider == SourceProvider::Bilibili)
                     end(Reason::UnsupportedSource, true);
             });
-    for (auto* t : {&m_reportTimer, &m_replaceTimer, &m_leaveTimer})
+    for (auto* t : {&m_reportTimer, &m_replaceTimer, &m_initialTimer, &m_leaveTimer})
         t->setSingleShot(true);
     connect(&m_pollTimer, &QTimer::timeout, this, &TogetherSession::poll);
     connect(&m_statusTimer, &QTimer::timeout, this, &TogetherSession::status);
     connect(&m_beatTimer, &QTimer::timeout, this, &TogetherSession::heartbeat);
     connect(&m_reportTimer, &QTimer::timeout, this, &TogetherSession::sendLocalPlay);
     connect(&m_replaceTimer, &QTimer::timeout, this, &TogetherSession::sendReplace);
+    connect(&m_initialTimer, &QTimer::timeout, this, [this] {
+        if (m_state == State::Starting && m_initialPlay)
+            end(Reason::Failed, true);
+    });
     connect(&m_leaveTimer, &QTimer::timeout, this, [this] {
         if (m_state == State::Leaving)
             end(Reason::Left, false);
@@ -171,6 +175,7 @@ void TogetherSession::begin()
     m_offset.reset();
     m_expect.reset();
     m_seek.reset();
+    m_initialPlay.reset();
     m_out.reset();
     m_afterReplace.reset();
     m_connected = true;
@@ -226,51 +231,97 @@ void TogetherSession::replaceInitial()
         return;
     }
     const auto list = localList();
-    if (m_forceRoomReload && !list.display.isEmpty()) {
-        const TogetherReportedPlay play{
-            .status = playing(m_local) ? TogetherPlayStatus::Play : TogetherPlayStatus::Pause,
-            .target = list.anchor,
-            .progressMs = m_local.positionMs};
-        const QPointer<TogetherSession> self(this);
-        const auto generation = m_generation;
-        const bool ok = rebuild(effective(list.display, list.random, list.mode), list.mode, &play);
-        if (!self || generation != m_generation || m_state != State::Starting)
-            return;
-        if (!ok) {
-            end(Reason::Failed, true);
-            return;
-        }
-        m_forceRoomReload = false;
-        m_seek = PendingSeek{list.anchor, play.progressMs, now(),
-                             play.status == TogetherPlayStatus::Play};
-    }
     if (list.display.isEmpty()) {
         end(Reason::EmptyRoom, true);
         return;
     }
+    // The source-restricted reload clears the position. Carry over the anchor's progress,
+    // not the previous track's if the local queue chose a different anchor.
+    const auto at = now();
+    const bool on = playing(m_local);
+    const auto previousLoad = m_local.token;
+    const auto loadRevision = m_player.intentRevision().first;
+    const TogetherReportedPlay play{
+        .status = on ? TogetherPlayStatus::Play : TogetherPlayStatus::Pause,
+        .target = list.anchor,
+        .progressMs = m_local.song == list.anchor ? m_local.positionMs : 0};
+    const QPointer<TogetherSession> self(this);
+    const auto generation = m_generation;
+    const bool ok = rebuild(effective(list.display, list.random, list.mode), list.mode, &play);
+    if (!self || generation != m_generation || m_state != State::Starting)
+        return;
+    if (!ok || m_player.intentRevision().first != loadRevision + 1 ||
+        m_local.song != list.anchor || m_local.token == previousLoad || playing(m_local) != on) {
+        end(Reason::Failed, true);
+        return;
+    }
+    m_forceRoomReload = false;
+    m_seek = PendingSeek{list.anchor, play.progressMs, at, on};
+    m_initialPlay = InitialPlay{m_local.token};
+    m_initialTimer.start(m_timing.initialMs);
     m_display = list.display;
     m_random = list.random;
     m_mode = list.mode;
     m_versions = {{m_me, 0}};
     const auto sent = send(
-        TogetherReplaceQueue{m_room, list, m_versions, m_seq++},
-        [this, anchor = list.anchor](const TogetherResult& r) {
-            if (m_state != State::Starting || !supportedLocalPlayback())
+        TogetherReplaceQueue{m_room, list, m_versions, m_seq++}, [this](const TogetherResult& r) {
+            if (m_state != State::Starting || !m_initialPlay)
                 return;
             if (r.outcome != TogetherOutcome::Acknowledged) {
                 end(r.outcome == TogetherOutcome::Rejected ? Reason::Rejected : Reason::Failed,
                     true);
                 return;
             }
-            // The song playing now, as the app reports it to a member who asks.
-            const auto progress = m_local.song == anchor ? m_local.positionMs : 0;
-            const bool on = playing(m_local);
-            sendPlay({m_room, on ? TogetherPlayAction::Play : TogetherPlayAction::Pause, anchor,
-                      anchor, on ? TogetherPlayStatus::Play : TogetherPlayStatus::Pause,
-                      std::clamp<qint64>(progress, 0, kProgressMax), 0, TogetherTrigger::Manual});
-            activate();
+            m_initialPlay->queueAcknowledged = true;
+            advanceInitialPlay();
         });
+    if (!self || generation != m_generation || m_state != State::Starting)
+        return;
     if (!sent)
+        end(Reason::Failed, true);
+    else
+        advanceInitialPlay();
+}
+
+void TogetherSession::advanceInitialPlay()
+{
+    if (m_state != State::Starting || !m_initialPlay)
+        return;
+    const auto load = m_initialPlay->load;
+    if (m_player.playback().token != load || m_local.state == PlaybackState::Failed ||
+        m_local.state == PlaybackState::Ended) {
+        end(Reason::Failed, true);
+        return;
+    }
+    const QPointer<TogetherSession> self(this);
+    const auto generation = m_generation;
+    const bool seekAccepted = seekPending();
+    if (!self || generation != m_generation || m_state != State::Starting || !m_initialPlay)
+        return;
+    if (!seekAccepted || m_player.playback().token != load) {
+        end(Reason::Failed, true);
+        return;
+    }
+    // Both the room queue and the reloaded track must be ready. A seek command being
+    // accepted is not enough: wait until the new load reports its restored position.
+    if (!m_initialPlay->queueAcknowledged || m_seek || (m_expect && m_expect->seeking))
+        return;
+
+    const auto song = m_local.song;
+    const bool on = playing(m_local);
+    const auto progress = std::clamp<qint64>(m_local.positionMs, 0, kProgressMax);
+    m_initialPlay.reset();
+    m_initialTimer.stop();
+    m_expect.reset();
+    const auto action = on ? TogetherPlayAction::Play : TogetherPlayAction::Pause;
+    const auto status = on ? TogetherPlayStatus::Play : TogetherPlayStatus::Pause;
+    const bool sent =
+        sendPlay({m_room, action, song, song, status, progress, 0, TogetherTrigger::Manual});
+    if (!self || generation != m_generation || m_state != State::Starting)
+        return;
+    if (sent && m_player.playback().token == load)
+        activate();
+    else
         end(Reason::Failed, true);
 }
 
@@ -518,7 +569,8 @@ void TogetherSession::heartbeat()
 
 void TogetherSession::stopAll()
 {
-    for (auto* t : {&m_pollTimer, &m_statusTimer, &m_beatTimer, &m_reportTimer, &m_replaceTimer})
+    for (auto* t : {&m_pollTimer, &m_statusTimer, &m_beatTimer, &m_reportTimer, &m_replaceTimer,
+                    &m_initialTimer})
         t->stop();
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
         if (it.key() != m_leaving)
@@ -530,6 +582,7 @@ void TogetherSession::stopAll()
     m_polling = m_statusing = m_beating = m_replacing = 0;
     m_expect.reset();
     m_seek.reset();
+    m_initialPlay.reset();
     m_out.reset();
     m_afterReplace.reset();
 }
@@ -757,22 +810,27 @@ void TogetherSession::applyPlay(const TogetherReportedPlay& c, bool force)
     seekPending();
 }
 
-void TogetherSession::seekPending()
+bool TogetherSession::seekPending()
 {
     if (!m_seek || m_local.song != m_seek->song || !m_local.seekable ||
         (m_local.state != PlaybackState::Playing && m_local.state != PlaybackState::Paused &&
          m_local.state != PlaybackState::Ready))
-        return;
-    auto target = m_seek->positionMs + (m_seek->playing ? now() - m_seek->at : 0);
+        return true;
+    const auto target = m_seek->positionMs + (m_seek->playing ? now() - m_seek->at : 0);
     m_seek.reset();
     if (m_local.durationMs && target >= *m_local.durationMs)
-        return;
+        return true;
     if (std::abs(m_local.positionMs - target) <= 300)
-        return;
+        return true;
     if (!m_expect)
         m_expect = Expect{.song = m_local.song, .playing = playing(m_local)};
     m_expect->until = now() + m_timing.settleMs;
-    m_expect->seeking = m_player.seek(std::max<qint64>(target, 0));
+    m_expect->seeking = true;
+    // No command is emitted on refusal, so the current expectation is still ours.
+    if (m_player.seek(std::max<qint64>(target, 0)))
+        return true;
+    m_expect->seeking = false;
+    return false;
 }
 
 // ---- local changes reported ----
@@ -793,6 +851,13 @@ void TogetherSession::playbackChanged(const PlaybackSnapshot& s)
     m_local = s;
     if (m_state != State::Idle && !supportedLocalPlayback()) {
         end(Reason::UnsupportedSource, true);
+        return;
+    }
+    if (m_state == State::Starting && m_initialPlay) {
+        if (m_expect && s.token == m_initialPlay->load && s.token == old.token &&
+            s.seekRevision > old.seekRevision)
+            m_expect->seeking = false;
+        advanceInitialPlay();
         return;
     }
     if (m_state != State::Active)
@@ -875,13 +940,13 @@ void TogetherSession::sendLocalPlay()
         sendPlay(p);
 }
 
-void TogetherSession::sendPlay(TogetherPlay p)
+bool TogetherSession::sendPlay(TogetherPlay p)
 {
     if (!supportedLocalPlayback())
-        return;
+        return false;
     p.clientSeq = m_seq++;
     log::debug(lcTogether, "together.report", {{"action", p.action}, {"seq", p.clientSeq}});
-    send(p, [](const TogetherResult&) {});
+    return send(p, [](const TogetherResult&) {}) != 0;
 }
 
 void TogetherSession::queueChanged()
