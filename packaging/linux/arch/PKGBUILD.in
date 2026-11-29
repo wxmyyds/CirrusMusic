@@ -31,9 +31,9 @@ build() {
   cmake --build "$srcdir/build" --parallel "${JOBS:-4}"
 }
 
-package() {
-  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
-  # makepkg uses the package() dependency array to write .PKGINFO.
+# makepkg parses literal assignments in package() before the ELF exists.
+# Update the actual dependency array only when packaging the installed binary.
+set_abi_dependencies() {
   local abi dep i
   abi=$(bash "$srcdir/@SOURCE_DIR@/packaging/linux/arch/elf-dependencies.sh" "$pkgdir/usr/bin/cirrus") || return 1
   while IFS= read -r dep; do
@@ -44,5 +44,10 @@ package() {
     done
     depends+=("$dep")
   done <<< "$abi"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+  set_abi_dependencies || return 1
   install -Dm644 "$srcdir/@SOURCE_DIR@/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
