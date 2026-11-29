@@ -1,0 +1,3 @@
+# The shared patch must match this file on Windows as well as Unix checkouts.
+/ui/app/main.cpp text eol=lf
+/packaging/apply-patches.sh text eol=lf

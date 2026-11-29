@@ -27,6 +27,7 @@ esac
 export MACOSX_DEPLOYMENT_TARGET=15.0
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+bash "$root/packaging/apply-patches.sh" "$root"
 qt=$(cd "$2" && pwd)
 deps=$(cd "$3" && pwd)
 mkdir -p "$4"

@@ -19,6 +19,10 @@ options=('!lto' '!debug')
 source=('@SOURCE_DIR@.tar.gz')
 sha256sums=('@SHA256@')
 
+prepare() {
+  bash "$srcdir/@SOURCE_DIR@/packaging/apply-patches.sh" "$srcdir/@SOURCE_DIR@"
+}
+
 build() {
   cmake -S "$srcdir/@SOURCE_DIR@" -B "$srcdir/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \

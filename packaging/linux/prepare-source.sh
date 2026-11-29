@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare detached native source; apply the required application-only distro patches.
+# Prepare detached native source; apply shared application patches, then distro patches.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]] || { echo '该操作需要通过 GitHub Actions 执行。' >&2; exit 1; }
 distribution=${1:?usage: prepare-source.sh <arch|debian|fedora> <x86_64|arm64>}
@@ -21,6 +21,7 @@ patched="$original/build/$distribution-source-$arch"
 [[ ! -e $patched ]]
 mkdir -p "$original/build"
 git -C "$original" worktree add --detach "$patched" HEAD >&2
+bash "$original/packaging/apply-patches.sh" "$patched"
 shopt -s nullglob
 patches=("$original/packaging/linux/$distribution/patches/"*.patch)
 if [[ $distribution == arch ]]; then

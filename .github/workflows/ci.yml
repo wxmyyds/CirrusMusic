@@ -201,6 +201,9 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
 
+      - name: Apply shared application patches
+        run: bash packaging/apply-patches.sh "$GITHUB_WORKSPACE"
+
       - name: Configure test build
         run: |
           set -euo pipefail
@@ -273,6 +276,9 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           cache-scope: tests
+
+      - name: Apply shared application patches
+        run: bash packaging/apply-patches.sh "$GITHUB_WORKSPACE"
 
       - name: Configure test build
         run: |

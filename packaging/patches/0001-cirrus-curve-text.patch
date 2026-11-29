@@ -1,0 +1,45 @@
+From: CirrusMusic maintainers
+Subject: [PATCH] Use curve rendering for application text on all platforms
+
+Qt Quick's default distance-field glyph cache can rebuild a large atlas when
+new text appears. Runtime profiles on Arch Linux attribute long cross-page
+frames to whole-buffer clearing and copying during that growth, including
+with Vulkan. Use Qt's public CurveTextRendering API before constructing QML
+text so ordinary application text avoids this distance-field atlas path.
+
+This changes the default text renderer on Linux, Windows and macOS. Font
+selection and the explicit NativeRendering override for icon text remain
+unchanged. Record the selected default in the existing startup diagnostics.
+The API is available since Qt 6.7, including Debian's Qt 6.8.
+
+This is an application rendering policy, not a fix to Qt's cache allocator.
+Curve rendering can have a higher steady-state rendering cost; package builds
+and offscreen tests do not establish interactive performance on every GPU.
+
+Keep this change as a build-time patch so the tracked application source
+remains aligned with upstream. Reassess when a measured Qt cache fix makes
+the default distance-field path suitable again.
+
+---
+diff --git a/ui/app/main.cpp b/ui/app/main.cpp
+--- a/ui/app/main.cpp
++++ b/ui/app/main.cpp
+@@ -159,6 +159,10 @@ int main(int argc, char* argv[])
+             qputenv(name, QByteArray(""));
+     }
+ 
++    // Curve text avoids large distance-field atlas clears/copies when new text appears.
++    // Set the shared default before any QML text is created on every platform.
++    // Font selection and explicit per-item renderType overrides still apply.
++    QQuickWindow::setTextRenderType(QQuickWindow::CurveTextRendering);
+     Application app(argc, argv);
+     QGuiApplication::setWindowIcon(cirrus::ui::appIcon());
+ 
+@@ -188,6 +192,7 @@ int main(int argc, char* argv[])
+     startLog();
+     cirrus::log::info(lcApp, "app.platform",
+                       {{"qpa", QGuiApplication::platformName()},
+                        {"graphics", graphicsName(QQuickWindow::graphicsApi())},
++                       {"text_render_type", int(QQuickWindow::textRenderType())},
+                        {"verbose", cirrus::log::verbose()}});
+ 

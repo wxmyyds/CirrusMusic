@@ -6,6 +6,8 @@
 
 ```text
 packaging/
+├── apply-patches.sh
+├── patches/
 ├── linux/
 │   ├── arch/
 │   │   └── cpkg/
@@ -18,6 +20,18 @@ packaging/
 ```
 
 Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging/linux/`；发行版打包入口放在各自子目录。跨平台依赖脚本和版本清单位于 `packaging/` 根目录；许可证原文位于 `third_party/licenses/`，截图位于 `resources/screenshots/`。Arch 始终使用标准 `.pkg.tar.zst` 后缀。
+
+## 应用补丁
+
+`packaging/patches/` 保存跨平台应用补丁，统一由 `bash packaging/apply-patches.sh <源码目录>` 校验并应用。当前 [`0001-cirrus-curve-text.patch`](patches/0001-cirrus-curve-text.patch) 将普通界面文字和歌词的默认渲染改为 Qt 曲线渲染，避开距离场字形缓存扩容时的整块清零、复制；用途、适用范围和性能取舍见 [`patches/README.md`](patches/README.md)。仓库中的应用源码保持原样，补丁只改构建时使用的源码。
+
+- Linux 测试使用 `linux/prepare-source.sh` 创建独立工作树，先应用公共补丁，再应用 Debian/Fedora 专用补丁；Debian/Fedora 生产包复用同一入口。
+- Arch 生产包仍对固定提交做 `git archive`，通过 `PKGBUILD.in` 的 `prepare()` 在归档解包后应用公共补丁；不增加 Arch 专用补丁。
+- Windows/macOS 的测试工作流与生产打包脚本在项目 CMake 配置前调用同一公共入口。
+
+公共入口按明确列表应用补丁，先执行 `git apply --check --whitespace=error-all`，再应用并记录补丁 Git blob ID。补丁失配或重复应用直接失败，不静默跳过。归档位于另一仓库内部时，从该仓库根目录用显式路径前缀应用，避免 Git 忽略归档内路径。
+
+构建来源以工作流实际检出的完整 SHA、Arch 源码归档 SHA-256 和应用补丁日志为准。工作树内应用补丁会使现有运行时提交标识带 `-dirty`；Arch 的嵌套源码归档可能继承外层仓库标识且不显示补丁状态，因此不能仅凭应用日志中的短 SHA 判断构建内容。此补丁不改变现有提交标识生成规则。
 
 ## 工作流分工
 
@@ -79,7 +93,7 @@ Arch ARM 镜像不是 Arch Linux ARM 官方发布镜像。当前固定 `base-dev
 
 依赖安装统一由 `packaging/linux/install-build-deps.sh` 按发行版和用途执行。生产构建使用默认 `purpose: build`；CI 明确指定 `purpose: tests`，在同一次包管理事务中安装开发依赖和测试服务，避免 Fedora 先自动选择冲突的 Pulse 服务 provider。容器启动时设置 `no_new_privs`，使 pacman 能在没有 `CAP_SYS_ADMIN` 的容器中应用 Landlock。每个构建 job 检查 `/etc/os-release` 与 `uname -m`，安装依赖后以无特权的 `cirrus-builder` 用户构建。
 
-- **Arch**：对检出提交做 `git archive`，以 SHA-256 验证源码，渲染 `packaging/linux/arch/PKGBUILD.in` 后调用 `makepkg`。装到 `/usr`，不打包系统 Qt/FFmpeg。配方同时支持 `x86_64`、`aarch64`，检查包版本、实际架构、桌面资源和许可证。关闭 LTO 和额外 debug 包；依赖 Arch 滚动仓库，Qt 私有接口升级后需要重新构建。
+- **Arch**：对检出提交做 `git archive`，以 SHA-256 验证源码，渲染 `packaging/linux/arch/PKGBUILD.in` 后调用 `makepkg`；`prepare()` 对解包源码应用公共应用补丁。装到 `/usr`，不打包系统 Qt/FFmpeg。配方同时支持 `x86_64`、`aarch64`，检查包版本、实际架构、桌面资源和许可证。关闭 LTO 和额外 debug 包；依赖 Arch 滚动仓库，Qt 私有接口升级后需要重新构建。
 - **Debian**：装到 `/opt/cirrus`，Qt、QtKeychain、FFmpeg 使用官方系统库；桌面集成和文档放到 `/usr/share`，`/usr/bin/cirrus` 链接到主程序。仅在独立应用构建工作树应用 `packaging/linux/debian/patches/0001-cirrus-debian-qt68.patch`：以现有 `mkdir(0700)` 安全原语按序创建缺失父目录，用旧版行过滤通知、字节/帧换算、列表输入兼容组件及独立音频事件线程的 `QIODevice` 推送接口适配 Qt 6.8。音频只在后端可写容量内生成 PCM，至多保存一个固定输出块的短写余量并计入延迟，关闭使用 `reset()` 避免暂停流 drain 阻塞；列表保留鼠标不拖动、触摸和滚轮可滚动的策略。主线最低 Qt 要求与其他平台实现不变；当 Debian 系统 Qt 达到这些 API 所需的 6.11 时，构建明确失败并要求移除补丁及接入，不静默切换路径。CI 对两个原生架构运行补丁后的完整测试、QML lint、音频短写/独立消费、私有虚拟 PulseAudio 暂停/关闭/重开及离屏列表输入测试。虚拟音频服务仅为测试构建依赖，不加入应用运行依赖。`dpkg-shlibdeps` 生成共享库和必要 Qt 私有 ABI 依赖；目标为 Debian 13。
 - **Fedora**：同一应用安装布局，使用 Fedora 官方 `ffmpeg-free` 开发库，不启用 RPM Fusion。仅在 Fedora 构建的独立工作树中应用 `packaging/linux/fedora/patches/0001-cirrus-fedora-eac3-backend.patch`，为 Cirrus 接入内置 E-AC-3 解码库；FFmpeg 上游源码不打补丁，非 Fedora 构建不应用这份补丁。由 `rpmbuild` 生成 RPM；保留系统库的自动 ABI 依赖，排除随包私有 SONAME 依赖，并禁止把私有库发布为全局 Provides。
 
@@ -95,7 +109,7 @@ Arch 只保留 `packaging/linux/arch/` 的当前源码构建链路，旧上游 A
 
 ## 共享依赖与缓存
 
-`.github/actions/setup-qt` 仅为 Windows/macOS 从 `packaging/versions.sh` 读取 Qt 版本并安装 qtmultimedia、qtshadertools、qtimageformats 原生 SDK。全部 Linux 目标使用系统 Qt/QtKeychain；Linux CI 共用原生工作树准备脚本：Arch 使用未打补丁的源码，Debian/Fedora 应用各自的发行版补丁；生产构建保留同一份补丁准备入口。容器中的完整测试由非 root 用户运行，测试构建目录位于该用户 home，避免 GitHub 宿主挂载目录的异主祖先污染缓存安全测试；应用的所有者、权限和链接校验不变。
+`.github/actions/setup-qt` 仅为 Windows/macOS 从 `packaging/versions.sh` 读取 Qt 版本并安装 qtmultimedia、qtshadertools、qtimageformats 原生 SDK。全部 Linux 目标使用系统 Qt/QtKeychain；Linux CI 共用原生工作树准备脚本：所有发行版先应用公共应用补丁，Debian/Fedora 再应用各自的发行版补丁；Debian/Fedora 生产构建复用工作树准备入口，Arch 生产包在归档解包后的 `prepare()` 应用同一公共补丁。容器中的完整测试由非 root 用户运行，测试构建目录位于该用户 home，避免 GitHub 宿主挂载目录的异主祖先污染缓存安全测试；应用的所有者、权限和链接校验不变。
 
 | 库 | 随包目标的来源 |
 | --- | --- |

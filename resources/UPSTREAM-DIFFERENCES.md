@@ -7,6 +7,7 @@
 - 增加 Bilibili 辅助音源、Bilibili 账号凭据和按实际播放源选择歌词的链路。
 - 增加播放源身份、歌词会话和缓存安全约束，避免不同音源、账号或旧请求之间互相污染。
 - 移除云盘上传/管理链路；移除 MiSans 正文字体，保留 Material Symbols 图标字体并支持手动字体选择。
+- 通过跨平台应用构建补丁，将普通界面文字和歌词的默认渲染设为 Qt 曲线渲染，避开距离场字形缓存扩容开销。
 - 加强跨平台私有目录、缓存和文件访问检查，并调整 Linux 播放状态/歌词的只读导出行为。
 - 将 Linux、Windows、macOS 的构建和发布整理为原生平台工作流；Linux 使用发行版依赖，提供发行版安装包，库源码归档单独交付。
 
@@ -98,6 +99,7 @@ fork 有意不提供上游云盘管理与本地音乐上传功能，相关链路
 - 正文和歌词默认使用系统字体；用户可以选择已安装字体，或导入并手动选择字体文件。
 - 字体设置使用明确的 System/Custom 来源和自定义字体文件；不把旧 MiSans 设置自动迁移到其他字体，旧用户需要重新选择。
 - Material Symbols 仍随应用提供且只用于图标。修改图标集合时编辑 `ui/theme/fonts/symbols.txt`，再由 `tools/ui/prepare_fonts.py` 从固定上游来源生成子集字体和 `Symbols.qml`，不手工替换生成文件。
+- Linux、Windows、macOS 的应用构建共用 `packaging/patches/0001-cirrus-curve-text.patch`，在 QML 创建前将默认文字渲染设为 `QQuickWindow::CurveTextRendering`，避免距离场字形缓存扩容时的整块内存清零和复制。字体选择与排版仍由 Qt 处理，图标的显式 `Text.NativeRendering` 保持有效。该策略不修复 Qt 缓存分配器，持续绘制成本需要结合实际设备评估；补丁用途见 [`packaging/patches/README.md`](../packaging/patches/README.md)。
 
 主要文件：`ui/theme/fonts.*`、`ui/theme/fonts/README.md`、`ui/theme/fonts/symbols.txt`、`ui/theme/Symbols.qml`、`tools/ui/prepare_fonts.py` 和 `ui/app/settings/AppearanceSettings.qml`。
 

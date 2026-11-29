@@ -16,6 +16,7 @@ esac
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+bash "$root/packaging/apply-patches.sh" "$root"
 build="$root/build/windows-$arch"
 stage="$(cygpath -m "$RUNNER_TEMP")/Cirrus"
 version=$(python -c 'import re; print(re.search(r"project\(CirrusMusic VERSION ([0-9.]+)", open("CMakeLists.txt").read()).group(1))')
