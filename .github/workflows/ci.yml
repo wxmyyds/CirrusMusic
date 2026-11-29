@@ -52,7 +52,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - name: Test release asset verification
+        working-directory: packaging/release
+        run: python3 -B -m unittest -v test_inventory.py
       - id: select
         name: Validate and select target matrix
         env:

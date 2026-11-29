@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 
@@ -52,13 +53,35 @@ def assemble(artifacts, dist, inventory):
             shutil.copyfile(path, dist / path.name)
 
 
+def verify_github_assets(dist, hashes, pages):
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        raise SystemExit('Invalid GitHub draft asset response')
+    seen = set()
+    for page in pages:
+        for asset in page:
+            name = asset.get('name') if isinstance(asset, dict) else None
+            if not isinstance(name, str) or name not in hashes or name in seen:
+                raise SystemExit(f'Unexpected or duplicate GitHub draft asset: {name!r}')
+            if (asset.get('state') != 'uploaded' or
+                    type(asset.get('size')) is not int or
+                    asset['size'] != (dist / name).stat().st_size or
+                    asset.get('digest') != f'sha256:{hashes[name]}'):
+                raise SystemExit(f'Invalid GitHub draft asset state, size, or SHA-256: {name}')
+            seen.add(name)
+    if seen != hashes.keys():
+        raise SystemExit(f'Missing GitHub draft assets: {sorted(hashes.keys() - seen)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version')
     parser.add_argument('commit')
     parser.add_argument('tag')
     parser.add_argument('dist', type=Path)
-    parser.add_argument('--from-artifacts', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--from-artifacts', type=Path)
+    mode.add_argument('--github-assets', action='store_true',
+                      help='verify paginated GitHub asset metadata from stdin')
     args = parser.parse_args()
     inventory = platform_inventory(args.version)
     names = set().union(*inventory.values())
@@ -83,6 +106,9 @@ def main():
         checksums_path.write_text(checksums, encoding='utf-8')
     elif checksums_path.read_text(encoding='utf-8') != checksums:
         raise SystemExit('SHA256SUMS.txt does not match the exact release assets')
+    if args.github_assets:
+        hashes[checksums_path.name] = digest(checksums_path)
+        verify_github_assets(dist, hashes, json.load(sys.stdin))
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ assert_tag() {
 }
 
 verify_files() {
-    python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" "$1"
+    python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" "$@"
 }
 
 # A draft is durable, unlike Actions artifacts. Once complete it is the only
@@ -62,13 +62,8 @@ fi
 # Verify the uploaded draft by its API asset inventory and SHA-256 before
 # publishing OCI. Existing drafts are never silently replaced by rebuilt bytes.
 id=$(gh release view "$TAG" --json databaseId --jq '.databaseId')
-assets=$(gh api "repos/$GH_REPO/releases/$id/assets?per_page=100" --paginate --slurp)
-jq -er '[.[][] | {name, digest, state, size}] | sort_by(.name) |
-    if all(.[]; .state == "uploaded" and .size > 0 and
-        (.digest | strings | test("^sha256:[0-9a-f]{64}$")))
-    then .[] | "\(.digest | ltrimstr(\"sha256:\"))  \(.name)"
-    else error("Invalid or incomplete GitHub draft assets") end' <<<"$assets" |
-    LC_ALL=C sort -k2 | diff -u <(cd "$bundle" && LC_ALL=C sha256sum -- *) -
+gh api "repos/$GH_REPO/releases/$id/assets?per_page=100" --paginate --slurp |
+    verify_files "$bundle" --github-assets
 
 assert_tag
 # Same exact, now durable assets are used for cpkg and GitHub.

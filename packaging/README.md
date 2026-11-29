@@ -129,7 +129,7 @@ macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译
 4. `publish=true` 只使用包仓库 `refs/heads/main`。`check` 检查版本、Tag、发布说明、cpkg 发布器和 Cirrus 目录条目，并锁定源码和包仓库的完整 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
 5. 只读验证 job 精确核对十组平台 artifact 和一个独立库源码 artifact，共十二个二进制包和一份库源码；不接受遗漏、额外文件、空文件或重名。生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`，再验证同一批 Arch 包的 OCI 元数据。
 6. 正式发布 job 重验文件 SHA-256。新标签用选定 SHA 显式创建、不覆盖；如果标签已存在，必须指向该 SHA。在创建草稿、发布 OCI 及公开 Release 的边界复查标签。标签 push 不自动触发 Release。
-7. 先把全部经验证文件上传到 GitHub Release 草稿，并核对 GitHub 返回的资产清单和摘要；再从同一批文件发布 cpkg 双架构 OCI index，最后公开 GitHub 草稿。若 OCI 已发布而后续步骤失败，重跑发布 job 会从完整草稿恢复同一批字节，即使 Actions artifact 已过期；不会用重建的包覆盖草稿或 OCI 版本。若在上传草稿阶段中断，且草稿不完整，应核对并清理该未公开草稿后再重试；不要删除已经作为 cpkg 发布依据的完整草稿。
+7. 先把全部经验证文件上传到 GitHub Release 草稿，并核对 GitHub 返回的资产清单、上传状态、大小和 SHA-256；再从同一批文件发布 cpkg 双架构 OCI index，最后公开 GitHub 草稿。若 OCI 已发布而后续步骤失败，重跑发布 job 会从完整草稿恢复同一批字节，即使 Actions artifact 已过期；不会用重建的包覆盖草稿或 OCI 版本。若在上传草稿阶段中断，且草稿不完整，应核对并清理该未公开草稿后再重试；不要删除已经作为 cpkg 发布依据的完整草稿。
 
 GHCR 首次创建包默认是 Private。首次正式发行后，需要包所有者将 Cirrus 包可见性设为 Public；工作流验证匿名访问，不能匿名拉取时明确失败，不会把私有上传报告为可安装。调整可见性后可重跑失败的发布 job，继续使用原运行的同一批构建产物。详见 `linux/arch/cpkg/README.md`。
 
