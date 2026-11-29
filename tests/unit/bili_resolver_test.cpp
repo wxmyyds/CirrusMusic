@@ -92,11 +92,12 @@ class BiliResolverTest : public QObject
         Catalog catalog;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
-        const auto renewed = QByteArrayLiteral(R"({"code":0,"data":{"dash":{"audio":[
-            {"id":30232,"baseUrl":"https://cn.bilivideo.com/other.mp4","bandwidth":480000,
-             "mimeType":"audio/mp4","size":4800000},
-            {"id":30280,"baseUrl":"https://cn.bilivideo.com/renewed.mp4","bandwidth":192000,
-             "mimeType":"audio/mp4","size":4800000}]}}})");
+        const QByteArray renewed =
+            "{\"code\":0,\"data\":{\"dash\":{\"audio\":["
+            "{\"id\":30232,\"baseUrl\":\"https://cn.bilivideo.com/other.mp4\",\"bandwidth\":480000,"
+            "\"mimeType\":\"audio/mp4\",\"size\":4800000},"
+            "{\"id\":30280,\"baseUrl\":\"https://cn.bilivideo.com/renewed.mp4\",\"bandwidth\":192000,"
+            "\"mimeType\":\"audio/mp4\",\"size\":4800000}]}}}";
         auto missing = renewed;
         missing.replace("30280", "30216");
         fake->plans = {test::biliJson(test::kBiliFingerprint), test::biliJson(test::kBiliNav),
@@ -133,10 +134,12 @@ class BiliResolverTest : public QObject
         Catalog catalog;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
-        const QByteArray both = R"({"code":0,"data":{"dash":{"audio":[
-            {"id":30280,"baseUrl":"https://cn.bilivideo.com/dash.mp4","bandwidth":192000,
-             "mimeType":"audio/mp4","size":4800000}]},"durl":[
-            {"url":"https://cn.bilivideo.com/progressive.mp4","length":200000,"size":4800000}]}})";
+        const QByteArray both =
+            "{\"code\":0,\"data\":{\"dash\":{\"audio\":["
+            "{\"id\":30280,\"baseUrl\":\"https://cn.bilivideo.com/dash.mp4\",\"bandwidth\":192000,"
+            "\"mimeType\":\"audio/mp4\",\"size\":4800000}]},\"durl\":["
+            "{\"url\":\"https://cn.bilivideo.com/progressive.mp4\",\"length\":200000,"
+            "\"size\":4800000}]}}";
         fake->plans = {test::biliJson(test::kBiliFingerprint), test::biliJson(test::kBiliNav),
                        test::biliJson(both)};
         bilibili::StreamResolver resolver(

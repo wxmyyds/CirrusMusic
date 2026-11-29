@@ -4,6 +4,7 @@
 #include "infrastructure/media/byte_source.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -64,8 +65,14 @@ class AudioDecoderTest : public QObject
   private slots:
     void init()
     {
-        m_dir = std::make_unique<QTemporaryDir>(QCoreApplication::applicationDirPath() +
-                                                QStringLiteral("/audio-decoder-XXXXXX"));
+#ifdef Q_OS_LINUX
+        // The Fedora package test executable is under the runner-owned workspace.
+        // A cache test needs a private path owned by the unprivileged test user.
+        const auto testRoot = QDir::homePath();
+#else
+        const auto testRoot = QCoreApplication::applicationDirPath();
+#endif
+        m_dir = std::make_unique<QTemporaryDir>(testRoot + QStringLiteral("/audio-decoder-XXXXXX"));
         QVERIFY(m_dir->isValid());
     }
     void cleanup() { m_dir.reset(); }
