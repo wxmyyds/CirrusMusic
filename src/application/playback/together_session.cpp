@@ -59,11 +59,14 @@ TogetherSession::TogetherSession(BackendFacade& facade, ListeningSession& player
     connect(&m_facade, &BackendFacade::sessionChanged, this, &TogetherSession::sessionChanged);
     connect(&m_player, &ListeningSession::playbackChanged, this, &TogetherSession::playbackChanged);
     connect(&m_player, &ListeningSession::queueChanged, this, [this] { queueChanged(); });
+    connect(&m_facade, &BackendFacade::playbackRequested, this,
+            &TogetherSession::playbackRequested);
     connect(&m_facade, &BackendFacade::playbackSourceSelected, this,
             [this](PlaybackSourceSelection source) {
-                const auto live = m_facade.playbackSource(source.token.generation);
-                if (m_state != State::Idle && live && live->token == source.token &&
-                    live->provider == SourceProvider::Bilibili)
+                // A retiring preload can still resolve. Only its promotion would make it
+                // current; playbackChanged/queueChanged will then check the promoted load.
+                if (m_state != State::Idle && source.token == m_facade.playback().token &&
+                    !supportedLocalPlayback())
                     end(Reason::UnsupportedSource, true);
             });
     for (auto* t : {&m_reportTimer, &m_replaceTimer, &m_initialTimer, &m_leaveTimer})
@@ -139,8 +142,9 @@ void TogetherSession::sessionChanged(const SessionSnapshot& snapshot)
 bool TogetherSession::supportedLocalPlayback() const
 {
     const auto queue = m_player.queue();
-    const auto selected = m_facade.playbackSource(m_player.playback().token.generation);
-    return m_player.playback().provider != SourceProvider::Bilibili &&
+    const auto current = m_facade.playback();
+    const auto selected = m_facade.playbackSource(current.token.generation);
+    return current.provider != SourceProvider::Bilibili &&
            (!selected || selected->provider != SourceProvider::Bilibili) &&
            std::none_of(queue.entries.cbegin(), queue.entries.cend(),
                         [](const QueueEntry& entry) { return !entry.program.value.isEmpty(); });
@@ -162,6 +166,7 @@ void TogetherSession::begin()
     m_me = s.accountId;
     m_state = State::Starting;
     m_resuming = false;
+    m_roomMayNeedEnd = false;
     m_room = {};
     m_creator.clear();
     m_hint.clear();
@@ -216,6 +221,7 @@ void TogetherSession::createRoom()
             return;
         }
         m_room = r.room->id;
+        m_roomMayNeedEnd = true;
         m_creator = r.room->creatorId.value_or(m_me);
         m_members = r.room->members;
         replaceInitial();
@@ -247,6 +253,7 @@ void TogetherSession::replaceInitial()
         .progressMs = m_local.song == list.anchor ? m_local.positionMs : 0};
     const QPointer<TogetherSession> self(this);
     const auto generation = m_generation;
+    m_initialPlay.emplace(); // catch a local seek even from a synchronous rebuild observer
     const bool ok = rebuild(effective(list.display, list.random, list.mode), list.mode, &play);
     if (!self || generation != m_generation || m_state != State::Starting)
         return;
@@ -257,7 +264,7 @@ void TogetherSession::replaceInitial()
     }
     m_forceRoomReload = false;
     m_seek = PendingSeek{list.anchor, play.progressMs, at, on};
-    m_initialPlay = InitialPlay{m_local.token};
+    m_initialPlay->load = m_local.token;
     m_initialTimer.start(m_timing.initialMs);
     m_display = list.display;
     m_random = list.random;
@@ -304,7 +311,7 @@ void TogetherSession::advanceInitialPlay()
     }
     // Both the room queue and the reloaded track must be ready. A seek command being
     // accepted is not enough: wait until the new load reports its restored position.
-    if (!m_initialPlay->queueAcknowledged || m_seek || (m_expect && m_expect->seeking))
+    if (!m_initialPlay->queueAcknowledged || m_seek || m_initialPlay->restore)
         return;
 
     const auto song = m_local.song;
@@ -352,6 +359,8 @@ bool TogetherSession::join(const Invite& invite)
             end(Reason::NotJoinable, false);
             return;
         }
+        // The acceptance may reach the service even if we cancel while awaiting its reply.
+        m_roomMayNeedEnd = true;
         const auto sentJoin =
             send(TogetherJoin{m_room, m_inviter}, [this](const TogetherResult& r) { joined(r); });
         if (!sentJoin)
@@ -388,6 +397,7 @@ bool TogetherSession::resume(const Saved& saved)
     m_joining = saved.joining;
     m_resuming = true;
     m_room = saved.room;
+    m_roomMayNeedEnd = true; // this account was already in the saved room
     log::info(lcTogether, "together.start", {{"join", m_joining}, {"resume", true}});
     emit changed();
     // As the app does after a restart: still in this room, then carry on in it.
@@ -592,8 +602,9 @@ void TogetherSession::end(Reason reason, bool sendEnd)
     if (m_state == State::Idle)
         return;
     const auto room = m_room;
+    const bool canEndRoom = m_roomMayNeedEnd && room.isValid();
     stopAll();
-    if (reason == Reason::Left && m_state != State::Leaving && room.isValid()) {
+    if (reason == Reason::Left && m_state != State::Leaving && canEndRoom) {
         m_state = State::Leaving;
         m_leaving = send(TogetherEnd{room}, [this](const TogetherResult&) {
             m_leaving = 0;
@@ -605,7 +616,7 @@ void TogetherSession::end(Reason reason, bool sendEnd)
             emit changed();
             return;
         }
-    } else if (sendEnd && room.isValid() && reason != Reason::Left) {
+    } else if (sendEnd && canEndRoom && reason != Reason::Left) {
         send(TogetherEnd{room}, [](const TogetherResult&) {}); // best effort
     }
     m_leaveTimer.stop();
@@ -615,6 +626,7 @@ void TogetherSession::end(Reason reason, bool sendEnd)
     // Results still in flight (the best-effort end) belong to the session that ended.
     ++m_generation;
     m_room = {};
+    m_roomMayNeedEnd = false;
     m_members.clear();
     m_creator.clear();
     m_connected = true;
@@ -816,12 +828,22 @@ bool TogetherSession::seekPending()
         (m_local.state != PlaybackState::Playing && m_local.state != PlaybackState::Paused &&
          m_local.state != PlaybackState::Ready))
         return true;
+    // The coordinator needs the duration to apply a seek. During creation use the same
+    // duration when deciding whether a restoration target is still within the new clip.
+    const bool initial = m_state == State::Starting && m_initialPlay.has_value();
+    if (initial && !m_local.durationMs)
+        return true;
     const auto target = m_seek->positionMs + (m_seek->playing ? now() - m_seek->at : 0);
     m_seek.reset();
     if (m_local.durationMs && target >= *m_local.durationMs)
         return true;
     if (std::abs(m_local.positionMs - target) <= 300)
         return true;
+    if (initial) {
+        const auto position = std::max<qint64>(target, 0);
+        m_initialPlay->restore = InitialPlay::Restore{position};
+        return m_player.seek(position);
+    }
     if (!m_expect)
         m_expect = Expect{.song = m_local.song, .playing = playing(m_local)};
     m_expect->until = now() + m_timing.settleMs;
@@ -845,6 +867,21 @@ void TogetherSession::settle(const PlaybackSnapshot& s)
         m_expect.reset();
 }
 
+void TogetherSession::playbackRequested(const PlaybackCommand& command)
+{
+    if (m_state != State::Starting || !m_initialPlay || command.action != PlaybackAction::Seek)
+        return;
+    // The facade emits locally accepted seeks synchronously, before the engine can coalesce
+    // them. Only seekPending() arms a submission; any other local seek supersedes the opening.
+    auto& restore = m_initialPlay->restore;
+    if (restore && !restore->submitted && command.token == m_initialPlay->load &&
+        command.positionMs == restore->targetMs) {
+        restore->submitted = true;
+        return;
+    }
+    end(Reason::Failed, true);
+}
+
 void TogetherSession::playbackChanged(const PlaybackSnapshot& s)
 {
     const auto old = m_local;
@@ -854,9 +891,14 @@ void TogetherSession::playbackChanged(const PlaybackSnapshot& s)
         return;
     }
     if (m_state == State::Starting && m_initialPlay) {
-        if (m_expect && s.token == m_initialPlay->load && s.token == old.token &&
-            s.seekRevision > old.seekRevision)
-            m_expect->seeking = false;
+        if (!m_initialPlay->load.generation)
+            return; // the synchronous rebuild has not yet handed us its new load
+        auto& restore = m_initialPlay->restore;
+        // A same-load revision can also come from the engine reopening an audio device.
+        if (restore && restore->submitted && s.token == m_initialPlay->load &&
+            s.token == old.token && s.seekRevision > old.seekRevision &&
+            s.positionMs == restore->targetMs)
+            restore.reset();
         advanceInitialPlay();
         return;
     }

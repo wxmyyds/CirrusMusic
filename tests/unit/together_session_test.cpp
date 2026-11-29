@@ -318,6 +318,86 @@ class TogetherSessionTest : public QObject
             QCOMPARE(h.together.state(), TogetherSession::State::Active);
         }
     }
+    void retiringBilibiliPreloadDoesNotEndRoomUnlessPromoted_data()
+    {
+        QTest::addColumn<bool>("promote");
+        QTest::addColumn<bool>("joined");
+        QTest::newRow("retirement-acknowledged") << false << false;
+        QTest::newRow("advanced-before-joining") << true << false;
+        QTest::newRow("advanced-after-joining") << true << true;
+    }
+    void retiringBilibiliPreloadDoesNotEndRoomUnlessPromoted()
+    {
+        QFETCH(bool, promote);
+        QFETCH(bool, joined);
+        Harness h;
+        QSignalSpy ended(&h.together, &TogetherSession::ended);
+        h.facade.setAllowBiliSource(true);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}));
+        h.publish(PlaybackState::Playing);
+        const auto current = h.player.playback().token;
+        const auto preload = h.commands.constLast();
+        QCOMPARE(preload.action, PlaybackAction::Preload);
+        QVERIFY(preload.query.allowBiliSource);
+        QVERIFY(preload.next.generation);
+
+        QVERIFY(h.together.join({kRoom, kFriend}));
+        QVERIFY(h.facade.retiringPreload());
+        const auto retirement = h.commands.constLast();
+        QCOMPARE(retirement.action, PlaybackAction::Preload);
+        QVERIFY(retirement.query.song.value.isEmpty());
+        h.facade.deliverPlaybackSource(
+            {preload.next, preload.query.song, SourceProvider::Bilibili,
+             BiliStreamMeta{"BV1testpage", "456", "30280", {}}});
+        QVERIFY(h.facade.playbackSource(preload.next.generation));
+        QCOMPARE(h.player.playback().token, current);
+        QCOMPARE(h.player.playback().provider, SourceProvider::Netease);
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        QVERIFY(ended.isEmpty());
+
+        const auto acceptInvite = [&] {
+            auto result = Harness::ok();
+            result.joinable = true;
+            h.reply(h.take(TogetherKind::Check), result);
+            result = Harness::ok();
+            result.room = Harness::room({kFriend, kMe});
+            result.room->creatorId = kFriend;
+            h.reply(h.take(TogetherKind::Join), result);
+        };
+        if (promote) {
+            if (joined)
+                acceptInvite();
+            QVERIFY(h.facade.retiringPreload());
+            PlaybackSnapshot next;
+            next.token = preload.next;
+            next.song = preload.query.song;
+            next.state = PlaybackState::Playing;
+            next.provider = SourceProvider::Bilibili;
+            h.facade.deliverPlayback({preload.generation, next});
+            QCOMPARE(h.player.playback().token, preload.next);
+            QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+            QCOMPARE(ended.size(), 1);
+            QCOMPARE(ended[0][0].value<TogetherSession::Reason>(),
+                     TogetherSession::Reason::UnsupportedSource);
+            QCOMPARE(h.count(TogetherKind::End), joined ? 1 : 0);
+            return;
+        }
+
+        BackendEvent ack;
+        ack.kind = BackendEvent::Kind::Acknowledged;
+        ack.commandId = retirement.id;
+        ack.accepted = true;
+        h.facade.deliver(ack);
+        QVERIFY(!h.facade.retiringPreload());
+        QVERIFY(!h.facade.playbackSource(preload.next.generation));
+        QCOMPARE(h.player.playback().token, current);
+        acceptInvite();
+        h.reply(h.take(TogetherKind::Queue), Harness::list({{"1"}, {"2"}}, {{kMe, 0}}));
+        QCOMPARE(h.together.state(), TogetherSession::State::Active);
+        QVERIFY(!h.latestPlay().query.allowBiliSource);
+        QVERIFY(ended.isEmpty());
+        QCOMPARE(h.count(TogetherKind::End), 0);
+    }
     void failedOrCanceledRoomReloadNeverPublishesTheQueue()
     {
         Harness h;
@@ -453,8 +533,11 @@ class TogetherSessionTest : public QObject
         h.publish(state, 100); // position tick: not a seek confirmation
         QCOMPARE(h.count(TogetherKind::Play), 0);
         QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        h.publish(state, 100, 1); // e.g. a device restart at an unrelated position
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
 
-        h.publish(state, progress, 1);
+        h.publish(state, progress, 2);
         if (!queueFirst) {
             QCOMPARE(h.count(TogetherKind::Play), 0);
             QCOMPARE(h.together.state(), TogetherSession::State::Starting);
@@ -473,6 +556,44 @@ class TogetherSessionTest : public QObject
         QCOMPARE(heartbeat.progressMs, progress);
         QCOMPARE(h.count(TogetherKind::Play), 1);
         QCOMPARE(seekCount(), 1);
+    }
+    void explicitSeekSupersedesCreationRestore_data()
+    {
+        QTest::addColumn<bool>("restorationSubmitted");
+        QTest::addColumn<qint64>("manualTarget");
+        QTest::newRow("before-restoration") << false << qint64(90000);
+        QTest::newRow("superseding-position") << true << qint64(90000);
+        QTest::newRow("same-position") << true << qint64(45000);
+    }
+    void explicitSeekSupersedesCreationRestore()
+    {
+        QFETCH(bool, restorationSubmitted);
+        QFETCH(qint64, manualTarget);
+        Harness h;
+        QSignalSpy ended(&h.together, &TogetherSession::ended);
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing, 45000);
+        h.createFromLocalQueue();
+        h.reply(h.take(TogetherKind::ReplaceQueue), Harness::ok());
+        if (restorationSubmitted) {
+            h.publish(PlaybackState::Playing);
+            QVERIFY(h.latestSeek());
+            QCOMPARE(h.latestSeek()->positionMs, 45000);
+        } else {
+            QVERIFY(!h.latestSeek());
+        }
+        QCOMPARE(h.together.state(), TogetherSession::State::Starting);
+        QVERIFY(h.player.seek(manualTarget));
+        QVERIFY(h.latestSeek());
+        QCOMPARE(h.latestSeek()->token, h.player.playback().token);
+        QCOMPARE(h.latestSeek()->positionMs, manualTarget);
+        h.publish(PlaybackState::Playing, manualTarget, 1);
+        QCOMPARE(h.together.state(), TogetherSession::State::Idle);
+        QCOMPARE(ended.size(), 1);
+        QCOMPARE(ended[0][0].value<TogetherSession::Reason>(), TogetherSession::Reason::Failed);
+        QCOMPARE(h.count(TogetherKind::End), 1);
+        QCOMPARE(h.count(TogetherKind::Play), 0);
+        QCOMPARE(h.count(TogetherKind::Heartbeat), 0);
     }
     void cancelsCreationBeforeRestoredProgress()
     {

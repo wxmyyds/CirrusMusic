@@ -131,8 +131,13 @@ class TogetherSession : public QObject
     };
 
     struct InitialPlay {
+        struct Restore {
+            qint64 targetMs;
+            bool submitted = false;
+        };
         domain::LoadToken load;
         bool queueAcknowledged = false;
+        std::optional<Restore> restore;
     };
 
     quint64 send(domain::TogetherAction action, Handler then);
@@ -160,6 +165,7 @@ class TogetherSession : public QObject
     bool rebuild(const QList<domain::SongId>& order, domain::TogetherPlayMode mode,
                  const domain::TogetherReportedPlay* play);
 
+    void playbackRequested(const PlaybackCommand& command);
     void playbackChanged(const domain::PlaybackSnapshot& s);
     void queueChanged();
     void sendLocalPlay();
@@ -186,6 +192,7 @@ class TogetherSession : public QObject
 
     State m_state = State::Idle;
     bool m_joining = false, m_resuming = false;
+    bool m_roomMayNeedEnd = false; // an invite alone does not establish membership
     quint64 m_generation = 0;
     domain::SessionToken m_context;
     QString m_me, m_creator, m_inviter, m_hint;
