@@ -88,6 +88,16 @@ struct Harness {
         s.provider = provider;
         facade.deliverPlayback({c.generation, s});
     }
+    // Like PlaybackCoordinator, confirm a seek on the current load with the next revision.
+    void confirmSeek(PlaybackState state, qint64 position)
+    {
+        const auto before = player.playback();
+        const auto seek = latestSeek();
+        QVERIFY(seek);
+        QCOMPARE(seek->token, before.token);
+        QCOMPARE(seek->positionMs, position);
+        publish(state, position, before.seekRevision + 1);
+    }
     int count(TogetherKind kind) const
     {
         return int(std::count_if(all.cbegin(), all.cend(), [kind](const TogetherCommand& c) {
@@ -194,7 +204,7 @@ struct Harness {
         QCOMPARE(a.versions, (QList<TogetherVersion>{{kMe, 0}}));
         reply(q, ok());
         publish(PlaybackState::Playing, 0);
-        publish(PlaybackState::Playing, 5000, 1);
+        confirmSeek(PlaybackState::Playing, 5000);
         const auto play = take(TogetherKind::Play);
         const auto& p = std::get<TogetherPlay>(play.request.action);
         QCOMPARE(p.action, TogetherPlayAction::Play);
@@ -590,14 +600,18 @@ class TogetherSessionTest : public QObject
                         return c.action == PlaybackAction::Seek;
                     }) == seeks + 1);
         const int plays = h.count(TogetherKind::Play);
-        h.publish(PlaybackState::Playing, 90000, 1); // the seek shows
+        h.confirmSeek(PlaybackState::Playing, 90000);
         QTest::qWait(50);
         QCOMPARE(h.count(TogetherKind::Play), plays);
         // A seek of the user's own afterwards is reported.
         QVERIFY(h.player.seek(120000));
-        h.publish(PlaybackState::Playing, 120000, 2);
+        h.confirmSeek(PlaybackState::Playing, 120000);
         const auto c = h.take(TogetherKind::Play);
-        QCOMPARE(std::get<TogetherPlay>(c.request.action).action, TogetherPlayAction::Progress);
+        const auto* play = std::get_if<TogetherPlay>(&c.request.action);
+        QVERIFY2(play, "Expected a Progress report for the local seek");
+        QCOMPARE(play->action, TogetherPlayAction::Progress);
+        QCOMPARE(play->progressMs, 120000);
+        QCOMPARE(h.count(TogetherKind::Play), plays + 1);
     }
     void ignoresOwnCommands()
     {
