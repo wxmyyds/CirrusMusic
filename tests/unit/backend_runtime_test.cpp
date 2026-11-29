@@ -1386,19 +1386,34 @@ void BackendRuntimeTest::resumePositionRequiresTimeline_data()
     QTest::addColumn<QString>("currentCid"); // empty: NetEase
     QTest::addColumn<qint64>("previewStart");
     QTest::addColumn<qint64>("expected");
-    QTest::newRow("old-unknown") << QString{} << QString{} << qint64(-1) << qint64(0);
-    QTest::newRow("bili-to-netease") << QString("bili:BV1testpage:456") << QString{}
-                                   << qint64(-1) << qint64(0);
-    QTest::newRow("netease-to-bili") << QString("netease:1") << QString("456")
-                                   << qint64(-1) << qint64(0);
-    QTest::newRow("different-page") << QString("bili:BV1testpage:456") << QString("457")
-                                   << qint64(-1) << qint64(0);
-    QTest::newRow("same-bili-page") << QString("bili:BV1testpage:456") << QString("456")
-                                   << qint64(-1) << qint64(13000);
-    QTest::newRow("full-to-preview") << QString("netease:1") << QString{}
-                                    << qint64(10000) << qint64(3000);
-    QTest::newRow("preview-to-full") << QString("netease:1") << QString{}
-                                    << qint64(-1) << qint64(13000);
+    QTest::addColumn<QString>("interrupt");
+    const QString netease("netease:1"), bili("bili:BV1testpage:456");
+    QTest::newRow("old-unknown") << QString{} << QString{} << qint64(-1) << qint64(0) << QString{};
+    QTest::newRow("bili-to-netease") << bili << QString{} << qint64(-1) << qint64(0) << QString{};
+    QTest::newRow("netease-to-bili") << netease << QString("456")
+                                   << qint64(-1) << qint64(0) << QString{};
+    QTest::newRow("different-page") << bili << QString("457")
+                                   << qint64(-1) << qint64(0) << QString{};
+    QTest::newRow("same-bili-page") << bili << QString("456")
+                                   << qint64(-1) << qint64(13000) << QString{};
+    QTest::newRow("full-to-preview") << netease << QString{}
+                                    << qint64(10000) << qint64(3000) << QString{};
+    QTest::newRow("saved-before-preview-start") << netease << QString{}
+                                               << qint64(20000) << qint64(0) << QString{};
+    QTest::newRow("preview-to-full") << netease << QString{}
+                                    << qint64(-1) << qint64(13000) << QString{};
+    QTest::newRow("close-before-dispatch") << netease << QString{}
+                                          << qint64(-1) << qint64(13000) << QString("close-queued");
+    QTest::newRow("close-before-confirmation")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("close-sent");
+    QTest::newRow("user-seek-supersedes-queued-restore")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-queued");
+    QTest::newRow("user-seek-supersedes-dispatched-restore")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("user-sent");
+    QTest::newRow("selection-changes-before-dispatch")
+        << bili << QString("456") << qint64(-1) << qint64(13000) << QString("new-page");
+    QTest::newRow("same-song-load-replaced-before-dispatch")
+        << netease << QString{} << qint64(-1) << qint64(13000) << QString("new-load");
 }
 
 void BackendRuntimeTest::resumePositionRequiresTimeline()
@@ -1407,6 +1422,7 @@ void BackendRuntimeTest::resumePositionRequiresTimeline()
     QFETCH(QString, currentCid);
     QFETCH(qint64, previewStart);
     QFETCH(qint64, expected);
+    QFETCH(QString, interrupt);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     auto state = std::make_shared<SharedState>();
@@ -1449,23 +1465,21 @@ void BackendRuntimeTest::resumePositionRequiresTimeline()
     QCOMPARE(load.action, PlaybackAction::Play);
     const auto provider = currentCid.isEmpty() ? domain::SourceProvider::Netease
                                                : domain::SourceProvider::Bilibili;
-    const auto deliverReady = [&](const PlaybackCommand& command) {
-        domain::PlaybackSourceSelection source{command.token, {"1"}, provider, {}};
-        if (!currentCid.isEmpty())
-            source.bili = domain::BiliStreamMeta{"BV1testpage", currentCid, "30280", {}};
-        facade.deliverPlaybackSource(source);
-        domain::PlaybackSnapshot ready;
-        ready.token = command.token;
-        ready.song = source.song;
-        ready.provider = source.provider;
-        ready.state = domain::PlaybackState::Paused;
-        ready.seekable = true;
-        ready.durationMs = 60000;
-        if (previewStart >= 0)
-            ready.preview = domain::PreviewRange{previewStart, previewStart + 60000};
-        facade.deliverPlayback({command.generation, ready});
-        QCoreApplication::sendPostedEvents(&playback, QEvent::MetaCall);
-    };
+    domain::PlaybackSourceSelection source{load.token, {"1"}, provider, {}};
+    if (!currentCid.isEmpty())
+        source.bili = domain::BiliStreamMeta{"BV1testpage", currentCid, "30280", {}};
+    facade.deliverPlaybackSource(source);
+    domain::PlaybackSnapshot ready;
+    ready.token = load.token;
+    ready.song = source.song;
+    ready.provider = source.provider;
+    ready.state = domain::PlaybackState::Ready;
+    ready.seekable = true;
+    ready.durationMs = 55000; // distinguish a save from keeping the original record
+    if (previewStart >= 0)
+        ready.preview = domain::PreviewRange{previewStart, previewStart + *ready.durationMs};
+    const auto publish = [&] { facade.deliverPlayback({load.generation, ready}); };
+    const auto savedPosition = [] { return QSettings().value("playback/position/guest").toMap(); };
     const auto seeks = [&] {
         QList<qint64> positions;
         for (const auto& command : std::as_const(commands))
@@ -1473,12 +1487,79 @@ void BackendRuntimeTest::resumePositionRequiresTimeline()
                 positions.append(command.positionMs);
         return positions;
     };
-    deliverReady(load);
-    QCOMPARE(seeks(), expected ? QList<qint64>{expected} : QList<qint64>{});
-    // A restart keeps the actual current source (not the settings record's old one).
-    const auto saved = QSettings().value("playback/position/guest").toMap();
+    publish(); // queues a restore seek, but playback is still at zero
+    playback.playPause(); // pause before the queued invocation runs, on the same load
+    QCOMPARE(playback.snapshot().status, ui::playback::Paused);
+    QVERIFY(seeks().isEmpty());
+    if (expected)
+        QCOMPARE(savedPosition(), record);
+    if (interrupt == "close-queued")
+        facade.close();
+    if (interrupt == "user-queued")
+        playback.seek(4170);
+    if (interrupt == "new-page") {
+        source.bili->cid = QStringLiteral("457");
+        facade.deliverPlaybackSource(source); // replace the selection without a playback delivery
+    }
+    if (interrupt == "new-load") {
+        playback.playAt(0); // activate the same song with a fresh load token
+        const auto replacement = commands.last();
+        QCOMPARE(replacement.action, PlaybackAction::Play);
+        QVERIFY(replacement.token != load.token);
+        publish(); // the old load may still deliver a snapshot
+        source.token = ready.token = replacement.token;
+        facade.deliverPlaybackSource(source);
+        publish();
+    }
+    QCoreApplication::sendPostedEvents(&playback, QEvent::MetaCall);
+    if (interrupt == "close-queued" || interrupt == "close-sent") {
+        QCOMPARE(seeks(), interrupt == "close-sent" ? QList<qint64>{expected} : QList<qint64>{});
+        if (interrupt == "close-sent")
+            facade.close();
+        QTRY_COMPARE(stopped.size(), 1);
+        QCOMPARE(savedPosition(), record);
+        return;
+    }
+    if (interrupt == "user-queued" || interrupt == "user-sent") {
+        if (interrupt == "user-sent") {
+            QCOMPARE(seeks(), QList<qint64>{expected});
+            playback.seek(4170);
+            QCOMPARE(seeks(), (QList<qint64>{expected, 4170}));
+        } else {
+            QCOMPARE(seeks(), QList<qint64>{4170});
+        }
+        ready.positionMs = 4170;
+        ++ready.positionRevision;
+        ++ready.seekRevision;
+        publish();
+    } else if (expected && interrupt.isEmpty()) {
+        QCOMPARE(seeks(), QList<qint64>{expected});
+        QCOMPARE(savedPosition(), record);
+        ready.state = domain::PlaybackState::Paused;
+        ready.positionMs = expected - 1;
+        ++ready.positionRevision;
+        ++ready.seekRevision; // a confirmation for another target is not this restore
+        publish();
+        QCOMPARE(savedPosition(), record);
+        ready.positionMs = expected;
+        ++ready.positionRevision; // a clock sample at the target is not a confirmation either
+        publish();
+        QCOMPARE(savedPosition(), record);
+        ++ready.positionRevision;
+        ++ready.seekRevision;
+        publish();
+        QCoreApplication::sendPostedEvents(&playback, QEvent::MetaCall);
+        QCOMPARE(seeks(), QList<qint64>{expected});
+    } else {
+        QVERIFY(seeks().isEmpty());
+        publish(); // current selection (including a replacement) owns any new save
+    }
+    const auto saved = savedPosition();
     QCOMPARE(saved.value("timeline").toString(),
-             currentCid.isEmpty() ? QString("netease:1") : QString("bili:BV1testpage:") + currentCid);
+             source.bili ? QString("bili:BV1testpage:") + source.bili->cid : QString("netease:1"));
+    QCOMPARE(saved.value("durationMs").toLongLong(), *ready.durationMs);
+    QCOMPARE(saved.value("positionMs").toLongLong(),
+             ready.positionMs + qMax<qint64>(previewStart, 0));
     facade.close();
     QTRY_COMPARE(stopped.size(), 1);
 }

@@ -124,9 +124,11 @@ class BackendPlayback : public QObject, public PlaybackSource
     [[nodiscard]] std::optional<Saved> saved(const QString& songKey) const;
     [[nodiscard]] bool showingKept() const;
     void replay(int index);
-    // After replay(): to where it was, once the song can seek.
+    [[nodiscard]] QString selectedTimeline(const domain::PlaybackSnapshot& play) const;
+    // After replay()/playRestored(): seek once and retain the goal until it takes effect.
     void seekWhereKept(const QString& key, const QString& timeline,
                        const domain::PlaybackSnapshot& play);
+    void dispatchKeptSeek(domain::LoadToken token);
     void rememberSeek(const QString& key, const QString& timeline, qint64 songMs);
     // Signed in or a guest, not in the middle of a change.
     [[nodiscard]] bool settled() const;
@@ -245,6 +247,12 @@ class BackendPlayback : public QObject, public PlaybackSource
         QString key;
         QString timeline;
         qint64 songMs;
+        bool dispatchScheduled = false; // already queued or attempted on this load
+        struct Dispatched {
+            qint64 targetMs; // on the loaded media's clock
+            quint64 seekRevision; // last confirmation observed, not the position revision
+        };
+        std::optional<Dispatched> dispatched;
     };
     std::optional<PendingSeek> m_pendingSeek;
 };
