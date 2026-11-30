@@ -26,6 +26,13 @@ Q_ENUM_NS(SmsState)
 namespace cirrus::ui
 {
 
+struct BiliQrSnapshot {
+    account::QrPhase phase = account::NoQr;
+    QImage image;
+    quint64 serial = 0;
+    QString error;
+};
+
 struct SessionSnapshot {
     account::Status status = account::Starting;
     // Identifies the signed-in account; empty for guests. A change is an account change.

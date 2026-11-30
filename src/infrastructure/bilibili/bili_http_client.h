@@ -2,6 +2,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QNetworkAccessManager>
+#include <QNetworkCookie>
 #include <QNetworkReply>
 #include <QObject>
 #include <QUrl>
@@ -10,7 +11,7 @@
 
 namespace cirrus::bilibili
 {
-enum class HttpScope { Provider, Subtitle };
+enum class HttpScope { Provider, Subtitle, Passport };
 
 // The desktop web identity every Bilibili endpoint and CDN request needs. One place, so the
 // API client and the media source's headers cannot drift.
@@ -30,6 +31,8 @@ struct HttpOutcome {
     // From the reply headers, for the size probe: the whole resource's byte length. A 206
     // "bytes a-b/total" and a 200 Content-Length both fill it; -1 when neither did.
     qint64 resourceBytes = -1;
+    // Explicit authentication scope only. Automatic cookie storage remains disabled.
+    QList<QNetworkCookie> cookies;
 };
 
 // Thread-affine async GET with the headers every Bilibili endpoint expects. Cookie is only

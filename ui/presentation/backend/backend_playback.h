@@ -88,6 +88,13 @@ class BackendPlayback : public QObject, public PlaybackSource
     }
     void saveBiliCookie(const QString& cookie) override;
     void clearBiliCookie() override;
+    [[nodiscard]] BiliQrSnapshot biliQrLogin() const override { return m_biliQr; }
+    void setBiliQrHandler(std::function<void()> changed) override
+    {
+        m_biliQrChanged = std::move(changed);
+    }
+    void beginBiliQrLogin() override;
+    void cancelBiliQrLogin() override;
     void setTransition(int mode, int crossfadeSeconds) override;
     void setOrder(playback::Order order) override;
     void setRepeat(playback::Repeat repeat) override;
@@ -194,6 +201,8 @@ class BackendPlayback : public QObject, public PlaybackSource
     QPointer<application::ListeningSession> m_session;
     std::function<void(const QString&)> m_notice;
     std::function<void()> m_biliChanged;
+    std::function<void()> m_biliQrChanged;
+    BiliQrSnapshot m_biliQr;
     QPointer<application::BackendFacade> m_facade;
     CatalogSource& m_catalog;
     QHash<QUuid, PlayOrigin> m_origins;

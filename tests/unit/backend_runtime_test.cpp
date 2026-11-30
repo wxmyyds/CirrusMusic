@@ -306,6 +306,9 @@ class BackendRuntimeTest : public QObject
     void songWikiTextThroughThread();
     void recommendationHistoryThroughThread();
     void togetherHttpThroughThread();
+    void biliQrLoginThroughThread_data();
+    void biliQrLoginThroughThread();
+    void biliCookieSaveRejectedShowsNotice();
     void biliLyricsAndCookieThroughThread_data();
     void biliLyricsAndCookieThroughThread();
     void biliCredentialChangeRenewsLyrics_data();
@@ -327,6 +330,159 @@ class BackendRuntimeTest : public QObject
     void closeBeforeStart();
     void trackedStoreKeepsDeadRecipientsAccounted();
 };
+
+void BackendRuntimeTest::biliQrLoginThroughThread_data()
+{
+    QTest::addColumn<QString>("scenario");
+    for (const auto* name : {"success", "rejected", "storage-error", "cancel-validation", "cancel-write"})
+        QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void BackendRuntimeTest::biliQrLoginThroughThread()
+{
+    QFETCH(QString, scenario);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<SharedState>();
+    Gate gate;
+    const BackendConfig config{directory.filePath("state.sqlite"), "synthetic", false};
+    seed(config.databasePath, *state);
+    auto f = factories(state, gate);
+    f.biliQrHttp = [] {
+        auto manager = std::make_unique<FakeGetManager>();
+        auto auth = biliJson(R"({"code":0,"data":{"code":0}})");
+        auth.headers.append(std::pair<QByteArray, QByteArray>{
+            "Set-Cookie", "SESSDATA=qr-test; Domain=.bilibili.com; Path=/; Secure; HttpOnly"});
+        manager->plans = {
+            biliJson(R"({"code":0,"data":{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=test-key","qrcode_key":"test-key"}})"),
+            auth};
+        return manager;
+    };
+    f.biliAccountHttp = [scenario] {
+        auto manager = std::make_unique<FakeGetManager>();
+        auto nav = biliJson(scenario == "rejected"
+            ? QByteArray(R"({"code":-101,"data":{"isLogin":false}})")
+            : QByteArray(R"({"code":0,"data":{"isLogin":true,"uname":"QR account"}})"));
+        if (scenario == "cancel-validation")
+            nav.delayMs = -1;
+        manager->plans = {nav};
+        return manager;
+    };
+    BackendRuntime runtime(config, std::move(f));
+    auto& facade = runtime.facade();
+    ui::BackendCatalog catalog(runtime);
+    ui::BackendPlayback playback(runtime, catalog);
+    ui::Player player(&playback, nullptr);
+    QSignalSpy stopped(&facade, &BackendFacade::stopped);
+    facade.start();
+    QTRY_COMPARE(facade.state(), BackendState::Ready);
+    QTRY_VERIFY(facade.snapshot().token.isValid());
+    QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedOut);
+    const auto mainSession = facade.snapshot().token;
+    const int writesBefore = state->writes.load();
+    if (scenario == "storage-error")
+        state->failWrite = true;
+    if (scenario == "cancel-write")
+        state->holdWrites = true;
+    player.beginBiliQrLogin();
+    QTRY_COMPARE(runtime.biliQrLogin().phase, domain::BiliQrPhase::WaitingForScan);
+    QCOMPARE(player.biliQrPhase(), int(ui::account::WaitingForScan));
+    QVERIFY(!player.biliQrImage().isEmpty());
+    QVERIFY(!player.biliQrPixels().isNull());
+    if (scenario.startsWith("cancel-")) {
+        QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::Checking);
+        if (scenario == "cancel-write")
+            QTRY_COMPARE(state->writes.load(), writesBefore + 1);
+        player.cancelBiliQrLogin();
+        QCOMPARE(runtime.biliQrLogin().phase, domain::BiliQrPhase::Idle);
+        QVERIFY(player.biliQrImage().isEmpty());
+        if (scenario == "cancel-write") {
+            state->holdWrites = false;
+            emit gate.release();
+        }
+        QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedOut);
+        QVERIFY(!state->contains("bilibili.cookie"));
+        QVERIFY(!player.biliSignedIn());
+    } else if (scenario == "success") {
+        QTRY_COMPARE(runtime.biliQrLogin().phase, domain::BiliQrPhase::SignedIn);
+        QVERIFY(player.biliSignedIn());
+        QCOMPARE(player.biliAccountName(), QString("QR account"));
+        QVERIFY(state->contains("bilibili.cookie"));
+        QVERIFY(player.biliQrImage().isEmpty());
+    } else {
+        QTRY_COMPARE(runtime.biliQrLogin().phase, domain::BiliQrPhase::Failed);
+        QCOMPARE(runtime.biliQrLogin().error, scenario == "rejected"
+            ? domain::BiliQrError::Rejected : domain::BiliQrError::Storage);
+        QVERIFY(!player.biliSignedIn());
+        QVERIFY(!state->contains("bilibili.cookie"));
+        QVERIFY(!player.biliQrError().isEmpty());
+    }
+    QCOMPARE(facade.snapshot().token, mainSession);
+    state->failWrite = false;
+    facade.close();
+    QTRY_COMPARE(stopped.size(), 1);
+    QCOMPARE(state->wrongThread.load(), 0);
+}
+
+void BackendRuntimeTest::biliCookieSaveRejectedShowsNotice()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<SharedState>();
+    Gate gate;
+    const BackendConfig config{directory.filePath("state.sqlite"), "synthetic", false};
+    seed(config.databasePath, *state);
+    state->records.insert("bilibili.cookie", "SESSDATA=old");
+    auto f = factories(state, gate);
+    f.biliAccountHttp = [] {
+        auto manager = std::make_unique<FakeGetManager>();
+        const auto nav = biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"Existing account"}})");
+        manager->plans = {nav, nav};
+        return manager;
+    };
+    BackendRuntime runtime(config, std::move(f));
+    auto& facade = runtime.facade();
+    ui::BackendCatalog catalog(runtime);
+    ui::BackendPlayback playback(runtime, catalog);
+    ui::Player player(&playback, nullptr);
+    QSignalSpy stopped(&facade, &BackendFacade::stopped);
+    QSignalSpy rejected(&runtime, &BackendRuntime::biliCookieSaveRejected);
+    QSignalSpy notices(&player, &ui::Player::notice);
+    bool noticeOnGuiThread = false;
+    connect(&player, &ui::Player::notice, &player, [&] {
+        noticeOnGuiThread = QThread::currentThread() == qApp->thread();
+    });
+    facade.start();
+    QTRY_COMPARE(facade.state(), BackendState::Ready);
+    QTRY_VERIFY(facade.snapshot().token.isValid());
+    QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedIn);
+    const int writesBefore = state->writes.load();
+    state->holdWrites = true;
+    player.saveBiliCookie("SESSDATA=first");
+    QTRY_COMPARE(state->writes.load(), writesBefore + 1);
+    QCOMPARE(notices.size(), 0);
+
+    // The second command cancels the first save, whose submitted write must still
+    // settle and roll back. The rejected command must notify without replacing it.
+    player.saveBiliCookie("SESSDATA=rejected");
+    QTRY_COMPARE(rejected.size(), 1);
+    QTRY_COMPARE(notices.size(), 1);
+    QCOMPARE(notices.first().first().toString(), QString::fromUtf8("保存失败"));
+    QVERIFY(noticeOnGuiThread);
+    QVERIFY(player.biliSignedIn());
+    QCOMPARE(state->writes.load(), writesBefore + 1);
+    state->holdWrites = false;
+    emit gate.release();
+    QTRY_COMPARE(runtime.biliAccount().status, domain::BiliAccountStatus::LoggedIn);
+    {
+        QMutexLocker lock(&state->mutex);
+        QCOMPARE(state->records.value("bilibili.cookie"), QByteArray("SESSDATA=old"));
+    }
+    QCOMPARE(notices.size(), 1);
+    facade.close();
+    QTRY_COMPARE(stopped.size(), 1);
+    QCOMPARE(state->wrongThread.load(), 0);
+}
 
 void BackendRuntimeTest::biliLyricsAndCookieThroughThread_data()
 {

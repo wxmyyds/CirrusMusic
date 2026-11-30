@@ -15,7 +15,10 @@ class Account final : public QObject
     Account(secrets::SecretStore& store, std::unique_ptr<QNetworkAccessManager> manager,
             QObject* parent = nullptr);
     void restore();
-    void save(QByteArray cookie);
+    // Returns false while another account operation is in progress or closing.
+    bool save(QByteArray cookie);
+    void cancelSave();
+    [[nodiscard]] bool busy() const { return m_phase != Phase::Idle; }
     void clear();
     void close();
     [[nodiscard]] QByteArray cookie() const { return m_cookie; }
@@ -23,9 +26,11 @@ class Account final : public QObject
   signals:
     void changed(cirrus::domain::BiliAccountState state);
     void cookieChanged();
+    void saveFinished(cirrus::domain::BiliAccountStatus status);
 
   private:
-    enum class Phase { Idle, Reading, Validating, Writing, Removing };
+    enum class Phase { Idle, Reading, Validating, Writing, RollingBack, Removing };
+    void rollbackCanceledSave();
     void check(QByteArray cookie, bool restored);
     void received(quint64 id, HttpOutcome outcome);
     void activate(QByteArray cookie, QString name);
@@ -35,11 +40,15 @@ class Account final : public QObject
     secrets::SecretStore& m_store;
     std::unique_ptr<HttpClient> m_http;
     QByteArray m_cookie;
+    QByteArray m_storedCookie; // last known committed entry, even when nav could not validate it
     QString m_name;
     QByteArray m_candidate; // used only for nav until validated and securely saved
     quint64 m_httpId = 0;
     Phase m_phase = Phase::Idle;
     bool m_restored = false;
+    bool m_storageKnown = false;
+    bool m_saving = false;
+    bool m_saveCanceled = false;
     bool m_clearRequested = false;
     bool m_closing = false;
 };

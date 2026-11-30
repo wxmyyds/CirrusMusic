@@ -61,11 +61,13 @@ class BiliAccountTest : public QObject
     void clearDuringWriteStillDrainsWhenClosing()
     {
         test::FakeSecretStore store;
-        store.hold = true;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
         fake->plans = {test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})")};
         Account account(store, std::move(manager));
+        account.restore();
+        QTRY_VERIFY(!account.busy());
+        store.hold = true;
         account.save("SESSDATA=synthetic");
         QTRY_COMPARE(store.writes, 1);
         QVERIFY(account.cookie().isEmpty());
@@ -81,11 +83,13 @@ class BiliAccountTest : public QObject
     void storageFailureNeverAppliesCookie()
     {
         test::FakeSecretStore store;
-        store.failWith = secrets::SecretError::Unavailable;
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
         fake->plans = {test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"old-user"}})")};
         Account account(store, std::move(manager));
+        account.restore();
+        QTRY_VERIFY(!account.busy());
+        store.failWith = secrets::SecretError::Unavailable;
         QSignalSpy states(&account, &Account::changed);
         account.save("SESSDATA=synthetic");
         QTRY_COMPARE(states.size(), 2);
@@ -215,6 +219,130 @@ class BiliAccountTest : public QObject
         QVERIFY(account.cookie().isEmpty());
         QCOMPARE(applied.size(), 0);
         QCOMPARE(store.writes, 0);
+    }
+    void cancelValidationDiscardsLateResult()
+    {
+        test::FakeSecretStore store;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        auto plan = test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"canceled"}})");
+        plan.delayMs = -1;
+        fake->plans = {plan};
+        Account account(store, std::move(manager));
+        QSignalSpy finished(&account, &Account::saveFinished);
+        QSignalSpy applied(&account, &Account::cookieChanged);
+        QVERIFY(account.save("SESSDATA=canceled"));
+        QTRY_COMPARE(fake->requests.size(), 1);
+        QVERIFY(account.busy());
+        account.cancelSave();
+        QVERIFY(!account.busy());
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(qvariant_cast<BiliAccountStatus>(finished.first().first()),
+                 BiliAccountStatus::LoggedOut);
+        QCOMPARE(store.writes, 0);
+        QCOMPARE(applied.size(), 0);
+        QVERIFY(store.entries.isEmpty());
+        QVERIFY(account.cookie().isEmpty());
+    }
+    void canceledWriteRestoresCommittedCredential_data()
+    {
+        QTest::addColumn<bool>("previousLogin");
+        QTest::addColumn<bool>("closing");
+        QTest::newRow("cancel-first-login") << false << false;
+        QTest::newRow("cancel-replacement") << true << false;
+        QTest::newRow("close-first-login") << false << true;
+        QTest::newRow("close-replacement") << true << true;
+    }
+    void canceledWriteRestoresCommittedCredential()
+    {
+        QFETCH(bool, previousLogin);
+        QFETCH(bool, closing);
+        test::FakeSecretStore store;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        const auto valid = test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"user"}})");
+        fake->plans = {valid, valid};
+        Account account(store, std::move(manager));
+        QSignalSpy applied(&account, &Account::cookieChanged);
+        if (previousLogin) {
+            QVERIFY(account.save("SESSDATA=old"));
+            QTRY_COMPARE(applied.size(), 1);
+        } else {
+            account.restore();
+            QTRY_VERIFY(!account.busy());
+        }
+        const auto previous = account.cookie();
+        const int appliedBefore = applied.size();
+        const int writesBefore = store.writes;
+        QSignalSpy finished(&account, &Account::saveFinished);
+        store.hold = true;
+        QVERIFY(account.save("SESSDATA=canceled"));
+        QTRY_COMPARE(store.writes, writesBefore + 1);
+        if (closing)
+            account.close();
+        else
+            account.cancelSave();
+        QVERIFY(account.busy());
+        QVERIFY(!account.save("SESSDATA=overlapping"));
+        store.release(); // original write settles, rollback must settle before a new save
+        QVERIFY(account.busy());
+        QCOMPARE(account.cookie(), previous);
+        QCOMPARE(applied.size(), appliedBefore);
+        store.release();
+        QVERIFY(!account.busy());
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(qvariant_cast<BiliAccountStatus>(finished.first().first()),
+                 previousLogin ? BiliAccountStatus::LoggedIn : BiliAccountStatus::LoggedOut);
+        QCOMPARE(store.entries.value("bilibili.cookie"), previous);
+        QCOMPARE(store.entries.contains("bilibili.cookie"), previousLogin);
+        QCOMPARE(account.cookie(), previous);
+        QCOMPARE(applied.size(), appliedBefore);
+        QCOMPARE(store.maxInFlight, 1);
+    }
+    void cancellationPreservesUnvalidatedStoredLogin()
+    {
+        test::FakeSecretStore store;
+        store.entries.insert("bilibili.cookie", "SESSDATA=prior-unvalidated");
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto unavailable = test::biliJson("{}");
+        unavailable.status = 503;
+        manager->plans = {unavailable,
+            test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"new"}})")};
+        Account account(store, std::move(manager));
+        account.restore();
+        QTRY_VERIFY(!account.busy());
+        QVERIFY(account.cookie().isEmpty());
+        store.hold = true;
+        QVERIFY(account.save("SESSDATA=canceled"));
+        QTRY_COMPARE(store.writes, 1);
+        account.cancelSave();
+        store.release();
+        store.release();
+        QVERIFY(!account.busy());
+        QCOMPARE(store.entries.value("bilibili.cookie"), QByteArray("SESSDATA=prior-unvalidated"));
+        QVERIFY(account.cookie().isEmpty());
+    }
+    void cancellationStorageFailureIsVisible()
+    {
+        test::FakeSecretStore store;
+        auto manager = std::make_unique<test::FakeGetManager>();
+        manager->plans = {test::biliJson(R"({"code":0,"data":{"isLogin":true,"uname":"new"}})")};
+        Account account(store, std::move(manager));
+        account.restore();
+        QTRY_VERIFY(!account.busy());
+        QSignalSpy finished(&account, &Account::saveFinished);
+        store.hold = true;
+        QVERIFY(account.save("SESSDATA=canceled"));
+        QTRY_COMPARE(store.writes, 1);
+        account.cancelSave();
+        store.failWith = secrets::SecretError::Unavailable;
+        store.release(); // pending write succeeds; compensating deletion reports failure
+        store.release();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(qvariant_cast<BiliAccountStatus>(finished.first().first()),
+                 BiliAccountStatus::StorageError);
+        QVERIFY(account.cookie().isEmpty());
     }
     void malformedCookieNeverStored()
     {

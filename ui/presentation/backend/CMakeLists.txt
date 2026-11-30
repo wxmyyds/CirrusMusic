@@ -26,6 +26,8 @@ qt_add_library(cirrus_presentation_backend STATIC
     music_requests.cpp
     backend_session.h
     backend_session.cpp
+    qr_image.h
+    qr_image.cpp
     cache_queue.h
     cache_queue.cpp
     backend_stats.h

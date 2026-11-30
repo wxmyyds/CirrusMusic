@@ -2,6 +2,7 @@
 
 #include "application/backend/backend_facade.h"
 #include "domain/account/bili_account_types.h"
+#include "domain/account/bili_qr_types.h"
 
 #include <QHash>
 
@@ -60,6 +61,7 @@ struct BackendFactories {
     std::function<std::unique_ptr<QNetworkAccessManager>()> biliStreamHttp;
     std::function<std::unique_ptr<QNetworkAccessManager>()> biliLyricsHttp;
     std::function<std::unique_ptr<QNetworkAccessManager>()> biliAccountHttp;
+    std::function<std::unique_ptr<QNetworkAccessManager>()> biliQrHttp;
     std::function<std::unique_ptr<netease::CoverUpload>()> coverUpload; // same-thread NOS test seam
     std::function<std::unique_ptr<netease::CommentV3Issuer>()>
         commentV3Issuer; // same-thread, no real issuer in offline tests
@@ -95,6 +97,9 @@ class BackendRuntime final : public QObject
     void setAudioCacheCapacity(qint64 bytes);
     void saveBiliCookie(QByteArray cookie);
     void clearBiliCookie();
+    void beginBiliQrLogin();
+    void cancelBiliQrLogin();
+    [[nodiscard]] domain::BiliQrState biliQrLogin() const { return m_biliQrLogin; }
     [[nodiscard]] domain::BiliAccountState biliAccount() const { return m_biliAccount; }
 
   signals:
@@ -102,12 +107,17 @@ class BackendRuntime final : public QObject
     void audioCacheRequested(quint64 id, int action, qint64 value);
     void biliCookieRequested(QByteArray cookie, bool clear);
     void biliAccountChanged(cirrus::domain::BiliAccountState state);
+    void biliCookieSaveRejected();
+    void biliQrRequested(quint64 attempt, bool begin);
+    void biliQrChanged(cirrus::domain::BiliQrState state);
 
   private:
     void audioCacheDelivered(quint64 id, qint64 bytes);
     QHash<quint64, std::function<void(qint64)>> m_audioReplies;
     quint64 m_audioRequest = 0;
     domain::BiliAccountState m_biliAccount;
+    domain::BiliQrState m_biliQrLogin;
+    quint64 m_biliQrAttempt = 0;
     application::BackendFacade* m_facade = nullptr;
     application::PersonalFmSource* m_fm = nullptr;
     application::ListeningSession* m_listening = nullptr;

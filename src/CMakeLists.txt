@@ -69,6 +69,7 @@ target_sources(cirrus_domain INTERFACE
     domain/music/playlist_cover_types.h
     domain/music/introduction_types.h
     domain/account/bili_account_types.h
+    domain/account/bili_qr_types.h
     domain/playback/playback_types.h
     domain/playback/listening_types.h
     domain/playback/listening_state_types.h
@@ -451,6 +452,8 @@ target_link_libraries(cirrus_media PUBLIC cirrus_application Qt6::Network Qt6::M
 add_library(cirrus_bilibili STATIC
     infrastructure/bilibili/bili_account.h
     infrastructure/bilibili/bili_account.cpp
+    infrastructure/bilibili/bili_qr_login.h
+    infrastructure/bilibili/bili_qr_login.cpp
     infrastructure/bilibili/bili_models.h
     infrastructure/bilibili/bili_http_client.h
     infrastructure/bilibili/bili_http_client.cpp

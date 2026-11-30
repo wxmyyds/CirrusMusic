@@ -4,6 +4,7 @@
 #include "song_item.h"
 
 #include <QObject>
+#include <QImage>
 #include <QtQml/qqmlregistration.h>
 
 Q_MOC_INCLUDE("song_list_model.h")
@@ -28,6 +29,9 @@ class Player : public QObject
     Q_PROPERTY(int biliStatus READ biliStatus NOTIFY biliAccountChanged)
     Q_PROPERTY(bool biliSignedIn READ biliSignedIn NOTIFY biliAccountChanged)
     Q_PROPERTY(QString biliAccountName READ biliAccountName NOTIFY biliAccountChanged)
+    Q_PROPERTY(int biliQrPhase READ biliQrPhase NOTIFY biliQrChanged)
+    Q_PROPERTY(QString biliQrImage READ biliQrImage NOTIFY biliQrChanged)
+    Q_PROPERTY(QString biliQrError READ biliQrError NOTIFY biliQrChanged)
     Q_PROPERTY(quint64 generation READ generation NOTIFY changed)
     Q_PROPERTY(int provider READ provider NOTIFY changed)
     Q_PROPERTY(int status READ status NOTIFY changed) // Playback.Status
@@ -83,6 +87,12 @@ class Player : public QObject
     [[nodiscard]] QString biliAccountName() const;
     Q_INVOKABLE void saveBiliCookie(const QString& cookie);
     Q_INVOKABLE void clearBiliCookie();
+    [[nodiscard]] int biliQrPhase() const;
+    [[nodiscard]] QString biliQrImage() const;
+    [[nodiscard]] QString biliQrError() const;
+    [[nodiscard]] QImage biliQrPixels() const;
+    Q_INVOKABLE void beginBiliQrLogin();
+    Q_INVOKABLE void cancelBiliQrLogin();
     [[nodiscard]] QString failureMessage() const;
     [[nodiscard]] qint64 positionMs() const { return m_snapshot.positionMs; }
     [[nodiscard]] qint64 positionAt() const { return m_snapshot.positionAt; }
@@ -155,6 +165,7 @@ class Player : public QObject
   signals:
     void currentChanged();
     void biliAccountChanged();
+    void biliQrChanged();
     void changed();
     void upcomingChanged();
     // A short message for a snackbar (only a preview clip plays).

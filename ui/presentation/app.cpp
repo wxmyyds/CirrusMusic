@@ -142,6 +142,6 @@ void App::copyText(const QString& text)
 
 QQuickAsyncImageProvider* App::makeCoverProvider() { return new CoverProvider(images()); }
 
-QQuickImageProvider* App::makeQrProvider() { return new QrProvider(m_session); }
+QQuickImageProvider* App::makeQrProvider() { return new QrProvider(m_session, m_player); }
 
 } // namespace cirrus::ui

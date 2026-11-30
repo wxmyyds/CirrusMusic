@@ -4,6 +4,8 @@
 #include "app_settings.h"
 #include "backend_mapping.h"
 #include "music_requests.h"
+#include "notice.h"
+#include "qr_image.h"
 
 #include "application/backend/backend_facade.h"
 #include "application/playback/listening_session.h"
@@ -295,6 +297,68 @@ BackendPlayback::BackendPlayback(runtime::BackendRuntime& runtime, CatalogSource
         if (m_biliChanged)
             m_biliChanged();
     });
+    connect(&runtime, &runtime::BackendRuntime::biliCookieSaveRejected, this, [this] {
+        if (m_notice)
+            m_notice(noticed("bilibili.cookie_save_failed", tr("保存失败")));
+    });
+    connect(&runtime, &runtime::BackendRuntime::biliQrChanged, this,
+            [this](const domain::BiliQrState& state) {
+                using Phase = domain::BiliQrPhase;
+                switch (state.phase) {
+                case Phase::Idle:
+                case Phase::Loading:
+                case Phase::SignedIn:
+                    m_biliQr.phase = account::NoQr;
+                    break;
+                case Phase::WaitingForScan:
+                    m_biliQr.phase = account::WaitingForScan;
+                    break;
+                case Phase::WaitingForConfirmation:
+                    m_biliQr.phase = account::WaitingForConfirmation;
+                    break;
+                case Phase::Confirming:
+                    m_biliQr.phase = account::Confirming;
+                    break;
+                case Phase::Expired:
+                    m_biliQr.phase = account::QrExpired;
+                    break;
+                case Phase::Failed:
+                    m_biliQr.phase = account::QrFailed;
+                    break;
+                }
+                m_biliQr.image = loginQrImage(state.loginUrl);
+                ++m_biliQr.serial;
+                m_biliQr.error.clear();
+                switch (state.error) {
+                case domain::BiliQrError::None:
+                    break;
+                case domain::BiliQrError::Network:
+                    m_biliQr.error = tr("网络连接或登录校验失败，请刷新二维码");
+                    break;
+                case domain::BiliQrError::Protocol:
+                    m_biliQr.error = tr("登录服务返回异常，请刷新二维码");
+                    break;
+                case domain::BiliQrError::RiskControl:
+                    m_biliQr.error = tr("Bilibili 暂时限制了登录请求，请稍后再试");
+                    break;
+                case domain::BiliQrError::Rejected:
+                    m_biliQr.error = tr("扫码授权已失效，请刷新二维码重新登录");
+                    break;
+                case domain::BiliQrError::Storage:
+                    m_biliQr.error = tr("无法保存登录凭据，请检查系统密钥环");
+                    break;
+                case domain::BiliQrError::Busy:
+                    m_biliQr.error = tr("账号操作正在完成，请稍后刷新二维码");
+                    break;
+                }
+                if (state.phase == Phase::WaitingForScan && m_biliQr.image.isNull()) {
+                    m_runtime.cancelBiliQrLogin();
+                    m_biliQr.phase = account::QrFailed;
+                    m_biliQr.error = tr("无法生成二维码，请刷新");
+                }
+                if (m_biliQrChanged)
+                    m_biliQrChanged();
+            });
     const auto changed = [this] { update(); };
     connect(m_session, &ListeningSession::queueChanged, this, [this] {
         rememberBefore();
@@ -304,7 +368,7 @@ BackendPlayback::BackendPlayback(runtime::BackendRuntime& runtime, CatalogSource
     connect(m_session, &ListeningSession::fmChanged, this, changed);
     connect(m_session, &ListeningSession::failureStreakExceeded, this, [this] {
         if (m_notice)
-            m_notice(tr("多首歌曲无法播放，已停止"));
+            m_notice(noticed("playback.failure_streak", tr("多首歌曲无法播放，已停止")));
     });
     // A session change retires the queue and playback.
     connect(&runtime.facade(), &application::BackendFacade::sessionChanged, this,
@@ -1431,6 +1495,10 @@ void BackendPlayback::saveBiliCookie(const QString& cookie)
 }
 
 void BackendPlayback::clearBiliCookie() { m_runtime.clearBiliCookie(); }
+
+void BackendPlayback::beginBiliQrLogin() { m_runtime.beginBiliQrLogin(); }
+
+void BackendPlayback::cancelBiliQrLogin() { m_runtime.cancelBiliQrLogin(); }
 
 void BackendPlayback::setBiliSourceEnabled(bool on)
 {
