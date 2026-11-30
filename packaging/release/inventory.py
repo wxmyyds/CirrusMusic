@@ -16,10 +16,8 @@ def platform_inventory(version):
         artifacts[f'cirrus-linux-arch-{cpu}'] = {f'cirrus-{version}-1-{native}.pkg.tar.zst'}
         artifacts[f'cirrus-linux-debian-{cpu}'] = {f'cirrus_{version}_{deb}.deb'}
         artifacts[f'cirrus-linux-fedora-{cpu}'] = {f'cirrus-{version}-1.fc44.{native}.rpm'}
-        artifacts[f'cirrus-windows-{cpu}'] = {f'Cirrus-{version}-windows-{win}.zip',
-                                             f'Cirrus-{version}-windows-{win}-setup.exe'}
+        artifacts[f'cirrus-windows-{cpu}'] = {f'Cirrus-{version}-windows-{win}-setup.exe'}
         artifacts[f'cirrus-macos-{cpu}'] = {f'Cirrus-{version}-macos-{cpu}.dmg'}
-    artifacts['cirrus-library-sources'] = {f'Cirrus-{version}-library-sources.tar.xz'}
     return artifacts
 
 
@@ -39,11 +37,12 @@ def files(directory, expected):
         yield path
 
 
-def assemble(artifacts, dist, inventory):
+def assemble(artifacts, dist, inventory, source_artifact):
     actual = {path.name for path in artifacts.iterdir()}
-    if actual != inventory.keys():
-        raise SystemExit(f'Unexpected artifact inventory: missing={inventory.keys() - actual}, '
-                         f'extra={actual - inventory.keys()}')
+    allowed = set(inventory) | ({source_artifact} if source_artifact else set())
+    if actual != allowed:
+        raise SystemExit(f'Unexpected artifact inventory: missing={allowed - actual}, '
+                         f'extra={actual - allowed}')
     dist.mkdir()
     for artifact, names in inventory.items():
         directory = artifacts / artifact
@@ -82,6 +81,8 @@ def main():
     mode.add_argument('--from-artifacts', type=Path)
     mode.add_argument('--github-assets', action='store_true',
                       help='verify paginated GitHub asset metadata from stdin')
+    parser.add_argument('--source-artifact',
+                        help='separate library-source artifact, not part of the binary release')
     args = parser.parse_args()
     inventory = platform_inventory(args.version)
     names = set().union(*inventory.values())
@@ -90,7 +91,7 @@ def main():
     dist = args.dist
     metadata_path, checksums_path = dist / 'BUILD-METADATA.json', dist / 'SHA256SUMS.txt'
     if args.from_artifacts:
-        assemble(args.from_artifacts, dist, inventory)
+        assemble(args.from_artifacts, dist, inventory, args.source_artifact)
     else:
         list(files(dist, names | {metadata_path.name, checksums_path.name}))
     hashes = {name: digest(dist / name) for name in sorted(names)}

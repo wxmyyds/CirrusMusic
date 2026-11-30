@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,22 @@ class GitHubDraftInventoryTest(unittest.TestCase):
     def test_accepts_complete_paginated_metadata_in_any_order(self):
         result = self.run_inventory('--github-assets', pages=[self.assets[4:], self.assets[:4]])
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_separates_the_library_source_artifact_from_the_binary_release(self):
+        artifacts = Path(self.dist).parent / 'artifacts'
+        source = artifacts / 'cirrus-library-sources'
+        source.mkdir()
+        (source / 'Cirrus-0.5.0-library-sources.tar.xz').write_bytes(b'x')
+        # A fresh output directory must not receive the source archive unless declared.
+        shutil.rmtree(self.dist)
+        result = self.run_inventory('--from-artifacts', str(artifacts))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Unexpected artifact inventory', result.stderr)
+        result = self.run_inventory('--from-artifacts', str(artifacts), '--source-artifact',
+                                    'cirrus-library-sources')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('Cirrus-0.5.0-library-sources.tar.xz',
+                         {path.name for path in self.dist.iterdir()})
 
     def test_rejects_missing_extra_and_duplicate_assets(self):
         extra = {**self.assets[0], 'name': 'unexpected.zip'}

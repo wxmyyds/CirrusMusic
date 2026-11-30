@@ -145,8 +145,9 @@ jobs:
 
       - name: Verify complete platform inventory and checksums
         run: |
-          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
-          printf 'Source: `%s`\n\nTag: `%s`\n\nAll platform assets and the independent library source archive verified.\n' \
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist \
+            --from-artifacts artifacts --source-artifact cirrus-library-sources
+          printf 'Source: `%s`\n\nTag: `%s`\n\nAll platform installer assets verified; the library source archive is separate.\n' \
             "$SOURCE_COMMIT" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release inventory
@@ -216,7 +217,8 @@ jobs:
         if: steps.recovery.outputs.existing == 'false'
         run: |
           set -euo pipefail
-          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist \
+            --from-artifacts artifacts --source-artifact cirrus-library-sources
           cmp -- dist/BUILD-METADATA.json verified/BUILD-METADATA.json
           cmp -- dist/SHA256SUMS.txt verified/SHA256SUMS.txt
       - name: Install Arch package metadata tools
@@ -233,4 +235,5 @@ jobs:
       - name: Publish the same assets to cpkg and GitHub
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_ARTIFACT_DIR: artifacts/cirrus-library-sources
         run: bash packaging/release/publish.sh build/cpkg-repository

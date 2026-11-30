@@ -45,9 +45,6 @@ export CIRRUS_MSVC_CRT_DIR
 python packaging/windows/runtime.py
 
 mkdir -p dist
-archive="$(cygpath -m "$root")/dist/Cirrus-$version-windows-$asset_arch.zip"
-rm -f "$archive"
-7z a -tzip "$archive" "$stage" > /dev/null
 export CIRRUS_PACKAGE_VERSION="$version" CIRRUS_PACKAGE_OUTPUT="$(cygpath -m "$root")/dist"
 pwsh -NoProfile -Command '
     $ErrorActionPreference = "Stop"
@@ -56,5 +53,4 @@ pwsh -NoProfile -Command '
     & $iscc "/DAppVersion=$env:CIRRUS_PACKAGE_VERSION" "/DTargetArch=$env:CIRRUS_PACKAGE_ARCH" "/DStageDir=$env:CIRRUS_PACKAGE_STAGE" "/DOutputDir=$env:CIRRUS_PACKAGE_OUTPUT" packaging/windows/cirrus.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
 '
-[[ -s "dist/Cirrus-$version-windows-$asset_arch.zip" ]]
 [[ -s "dist/Cirrus-$version-windows-$asset_arch-setup.exe" ]]

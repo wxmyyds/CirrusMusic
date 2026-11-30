@@ -92,12 +92,12 @@ class UpdateReleaseTest : public QObject
             "{\"tag_name\": \"v0.5.0\", \"draft\": false, \"prerelease\": false,"
             " \"html_url\": \"https://github.com/wxmyyds/CirrusMusic/releases/tag/v0.5.0\","
             " \"assets\": [";
-        const QByteArray zip = "{\"name\": \"Cirrus-0.5.0-windows-x64.zip\", \"size\": 9,"
-                               " \"browser_download_url\": "
-                               "\"https://github.com/wxmyyds/CirrusMusic/releases/download/v0.5.0/"
-                               "Cirrus-0.5.0-windows-x64.zip\","
-                               " \"digest\": \"sha256:" +
-                               QByteArray(64, 'a') + "\"}";
+        const QByteArray other = "{\"name\": \"Cirrus-0.5.0-windows-x64.zip\", \"size\": 9,"
+                                " \"browser_download_url\": "
+                                "\"https://github.com/wxmyyds/CirrusMusic/releases/download/v0.5.0/"
+                                "Cirrus-0.5.0-windows-x64.zip\","
+                                " \"digest\": \"sha256:" +
+                                QByteArray(64, 'a') + "\"}";
         const auto setup = [](const QByteArray& url, const QByteArray& digest, int size) {
             return "{\"name\": \"Cirrus-0.5.0-windows-x64-setup.exe\", \"size\": " +
                    QByteArray::number(size) + ", \"browser_download_url\": \"" + url +
@@ -107,7 +107,7 @@ class UpdateReleaseTest : public QObject
                                "Cirrus-0.5.0-windows-x64-setup.exe";
         const QByteArray digest = "sha256:" + QByteArray(62, '0') + "ff";
 
-        const auto release = parseRelease(head + zip + ", " + setup(url, digest, 1234) + "]}",
+        const auto release = parseRelease(head + other + ", " + setup(url, digest, 1234) + "]}",
                                           Install::WindowsSetup, Architecture::X86_64);
         QVERIFY(release && release->installer);
         QCOMPARE(release->installer->name, u"Cirrus-0.5.0-windows-x64-setup.exe"_s);
@@ -121,7 +121,7 @@ class UpdateReleaseTest : public QObject
                 parseRelease(head + asset + "]}", Install::WindowsSetup, Architecture::X86_64);
             return r && !r->installer;
         };
-        QVERIFY(without(zip));
+        QVERIFY(without(other));
         QVERIFY(without(setup("https://github.com/Guang233/CirrusMusic/releases/download/v0.5.0/"
                               "Cirrus-0.5.0-windows-x64-setup.exe",
                               digest, 1234)));
@@ -210,8 +210,8 @@ class UpdateReleaseTest : public QObject
         row("deb-arm", u"debian", false, u"arm64", u"cirrus_0.5.0_arm64.deb");
         row("rpm-x64", u"fedora", false, u"x86_64", u"cirrus-0.5.0-1.fc44.x86_64.rpm");
         row("rpm-arm", u"fedora", false, u"aarch64", u"cirrus-0.5.0-1.fc44.aarch64.rpm");
-        row("zip-x64", u"windows", false, u"x86_64", u"Cirrus-0.5.0-windows-x64.zip");
-        row("zip-arm", u"windows", false, u"arm64", u"Cirrus-0.5.0-windows-arm64.zip");
+        row("zip-x64", u"windows", false, u"x86_64", u"");
+        row("zip-arm", u"windows", false, u"arm64", u"");
         row("setup-x64", u"windows", true, u"x86_64", u"Cirrus-0.5.0-windows-x64-setup.exe");
         row("setup-arm", u"windows", true, u"arm64", u"Cirrus-0.5.0-windows-arm64-setup.exe");
         row("dmg-x64", u"macos", false, u"x86_64", u"Cirrus-0.5.0-macos-x86_64.dmg");
@@ -238,7 +238,7 @@ class UpdateReleaseTest : public QObject
         QJsonObject json{
             {u"tag_name"_s, u"v0.5.0"_s},
             {u"html_url"_s, u"https://github.com/wxmyyds/CirrusMusic/releases/tag/v0.5.0"_s}};
-        QJsonArray assets{asset(u"Cirrus-0.5.0-library-sources.tar.xz"_s)};
+        QJsonArray assets{asset(u"Cirrus-0.5.0-sources.tar.xz"_s)};
         const auto parse = [&] {
             json[u"assets"_s] = assets;
             return parseRelease(QJsonDocument(json).toJson(), install, architecture);

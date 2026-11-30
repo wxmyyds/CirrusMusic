@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Publish the cross-platform GitHub Release and pass its Arch assets to cpkg.
+# The bundled-library sources go to a separate, replaceable v<version>-sources release;
+# SOURCE_ARTIFACT_DIR holds that archive.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]] || { echo '该操作需要通过 GitHub Actions 执行。' >&2; exit 1; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -68,6 +70,8 @@ gh api "repos/$GH_REPO/releases/$id/assets?per_page=100" --paginate --slurp |
 assert_tag
 # Same exact, now durable assets are used for cpkg and GitHub.
 GITHUB_TOKEN="$GH_TOKEN" bash packaging/linux/arch/cpkg/publish.sh "$repository" "$bundle" true
+assert_tag
+bash packaging/release/publish-sources.sh
 assert_tag
 gh release edit "$TAG" --draft=false
 assert_tag

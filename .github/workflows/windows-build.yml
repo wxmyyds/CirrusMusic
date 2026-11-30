@@ -75,7 +75,7 @@ jobs:
       - uses: ./.github/actions/setup-windows
         with:
           arch: ${{ matrix.arch }}
-      - name: Build ZIP and Inno Setup installer
+      - name: Build Inno Setup installer
         env:
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: bash packaging/windows/build-package.sh "$PACKAGE_ARCH"

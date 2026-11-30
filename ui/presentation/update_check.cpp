@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QOperatingSystemVersion>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -69,11 +70,11 @@ bool UpdateCheck::canCheckAutomatically() const
 
 void UpdateCheck::setPackage(const QString& package)
 {
-    // Inno Setup leaves an uninstaller next to the application.
-    const QDir appDir(QCoreApplication::applicationDirPath());
-    const bool uninstaller = package == QLatin1String("windows") &&
-                             QFileInfo::exists(appDir.filePath(QStringLiteral("unins000.exe")));
-    m_install = updates::installForPackage(package, uninstaller);
+    // Only the Inno Setup installer is a supported Windows package: ZIPs below the
+    // minimum Windows version are installable, so the running OS decides.
+    const bool installer = QOperatingSystemVersion::currentType() ==
+                           QOperatingSystemVersion::Windows;
+    m_install = updates::installForPackage(package, installer);
     if (m_install == updates::Install::WindowsSetup)
         removeDownloads();
     schedule();
@@ -96,8 +97,6 @@ QString UpdateCheck::installHint() const
         return tr("下载安装包后运行 sudo dnf install ./%1").arg(name);
     case updates::Install::WindowsSetup:
         return tr("下载并运行 %1，设置和数据会保留").arg(name);
-    case updates::Install::WindowsZip:
-        return tr("下载 %1，解压后替换现在的文件夹").arg(name);
     case updates::Install::MacDmg:
         return tr("下载 %1，把 Cirrus 拖进“应用程序”替换旧版").arg(name);
     case updates::Install::Development:

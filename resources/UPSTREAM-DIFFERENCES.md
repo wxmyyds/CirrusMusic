@@ -8,7 +8,7 @@
 - 增加播放源身份、歌词会话和缓存安全约束，避免不同音源、账号或旧请求之间互相污染。
 - 移除云盘上传/管理链路；移除 MiSans 正文字体，保留 Material Symbols 图标字体并支持手动字体选择。
 - 加强跨平台私有目录、缓存和文件访问检查，并调整 Linux 播放状态/歌词的只读导出行为。
-- 将 Linux、Windows、macOS 的构建和发布整理为原生平台工作流；Linux 使用发行版依赖，提供发行版安装包，库源码归档单独交付。
+- 将 Linux、Windows、macOS 的构建和发布整理为原生平台工作流；Linux 使用发行版依赖，提供发行版安装包；Windows 只提供安装器；库源码归档发布到独立的 `v<版本>-sources` 发布，不进入二进制 Release。
 
 ## 1. Bilibili 辅助音源、账号和播放源路由
 
@@ -115,7 +115,7 @@ Arch 按实际 ELF 导入声明 FFmpeg SONAME 和 Qt 私有 ABI 包版本约束�
 
 实现与规则：`packaging/linux/debian/patches/0001-cirrus-debian-qt68.patch`、`packaging/linux/fedora/patches/0001-cirrus-fedora-eac3-backend.patch`、`packaging/linux/fedora/`、`packaging/linux/verify-system-qt.sh`、`packaging/linux/verify-system-ffmpeg.sh`、`packaging/linux/qt-runtime-dependencies.py` 和 `packaging/linux/build-common.sh`。
 
-Windows/macOS 不套用上述 Linux 系统依赖规则，仍按各自原生 SDK/依赖准备和部署运行时；产物分别为 Windows ZIP/安装器和 macOS DMG。
+Windows/macOS 不套用上述 Linux 系统依赖规则，仍按各自原生 SDK/依赖准备和部署运行时；产物分别为 Windows 安装器和 macOS DMG。
 
 ## 10. 构建、测试和发布工作流
 
@@ -125,8 +125,8 @@ fork 将测试和生产打包拆成不同的原生工作流：
 - `linux-build.yml`、`windows-build.yml`、`macos-build.yml` 负责生产包。Linux 可选择发行版和架构；Windows/macOS 可选择架构；构建在匹配的原生 runner 上进行，不使用跨架构模拟。
 - Linux 独立构建只负责构建选中的发行版包，不通过查询其他 CI 状态来决定是否继续；Release 通过 job 依赖确保测试成功后才构建。
 - PR 不自动触发专门的 `pull_request` 工作流；需要依赖分支 push 或手动/可复用工作流结果。
-- Linux 平台 artifact 只包含一个对应的 `.pkg.tar.zst`、`.deb` 或 `.rpm`；Windows artifact 包含产品 ZIP 和安装器；macOS artifact 包含 DMG。Actions 下载产生的外层 ZIP 只是 artifact 容器，不代表 Linux 产品是便携 ZIP。
-- `Cirrus-<版本>-library-sources.tar.xz` 作为独立的 `cirrus-library-sources` artifact 上传，不混入 Arch、Debian 或 Fedora 平台安装包 artifact。
+- Linux 平台 artifact 只包含一个对应的 `.pkg.tar.zst`、`.deb` 或 `.rpm`；Windows artifact 只包含 Inno Setup 安装器，不提供便携 ZIP；macOS artifact 包含 DMG。Actions 下载产生的外层 ZIP 只是 artifact 容器，不代表任何产品是便携 ZIP。
+- `Cirrus-<版本>-library-sources.tar.xz` 作为独立的 `cirrus-library-sources` artifact 上传，不混入 Arch、Debian 或 Fedora 平台安装包 artifact，也不进入二进制 Release；它发布到独立的 `v<版本>-sources` 发布，后续可原地替换内容。
 - Release 固定源码、校验版本和标签，等待三平台测试与构建完成后检查平台/架构资产、文件名、数量、空文件、重复项和 SHA-256，再发布资产。
 
 主要文件：`.github/workflows/ci.yml`、`.github/workflows/linux-build.yml`、`.github/workflows/windows-build.yml`、`.github/workflows/macos-build.yml`、`.github/workflows/release.yml`、`.github/actions/setup-*/action.yml` 和 `tools/ci/select-native-matrix.py`。
