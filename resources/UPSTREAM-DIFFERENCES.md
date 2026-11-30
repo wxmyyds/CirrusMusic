@@ -136,5 +136,5 @@ fork 将测试和生产打包拆成不同的原生工作流：
 - 应用内更新查询 fork 自己的 GitHub Releases，而不是上游仓库；Windows 安装器按应用构建架构选择 x64 或 ARM64 资产，并校验下载包 SHA-256。
 - 截图从 `packaging/screenshots/` 整理到 `resources/screenshots/`；第三方许可证原文集中到 `third_party/licenses/`；依赖版本和源码获取脚本整理到 `packaging/`。
 - 上游根目录的 `CHANGELOG.md` 不再作为另一份并行发布日志；当前发布说明位于 `resources/CHANGELOG.md`。
-- 删除旧 `packaging/aur/PKGBUILD`、旧 Linux 多发行版打包入口及与当前发布策略不一致的旧平台工作流；Arch 使用当前唯一的源码构建入口，并由 `packaging/linux/arch/cpkg/` 对接现有 cpkg 发布体系。
+- 删除旧 `packaging/aur/PKGBUILD`、旧 Linux 多发行版打包入口及与当前发布策略不一致的旧平台工作流；Arch 使用当前唯一的源码构建入口，Arch 包随其他平台资产发布到 GitHub Release，不由本项目上传 OCI。
 - 删除仓库内旧 `.vscode` 项目配置；README 只保留简短差异概览，详细差异集中在本文，构建发布细节集中在 `packaging/README.md`。
