@@ -1437,6 +1437,13 @@ void BackendPlayback::setBiliSourceEnabled(bool on)
     m_facade->setAllowBiliSource(on);
 }
 
+void BackendPlayback::setBiliQuality(int quality)
+{
+    m_facade->setBiliQuality(domain::AudioQuality(
+        std::clamp(quality, int(domain::AudioQuality::Standard),
+                   int(domain::AudioQuality::HiRes))));
+}
+
 void BackendPlayback::setNormalization(bool on)
 {
     m_normalize = on;

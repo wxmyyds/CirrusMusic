@@ -53,7 +53,6 @@ struct LogScan {
     QString first, last;          // the first and last record's time
     QString header;               // the app.start record's fields
     bool ended = false;           // app.exit seen
-    QStringList marks;            // user.mark times
     QString signal;               // "fatal signal 11"
     QHash<QString, int> warnings; // "cirrus.net request.failed" -> count
     int records = 0;

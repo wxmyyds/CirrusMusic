@@ -280,8 +280,6 @@ LogScan scanLog(const QString& path)
             scan.header = match.captured(5).trimmed();
         else if (event == u"app.exit")
             scan.ended = true;
-        else if (event == u"user.mark")
-            scan.marks.append(time);
         if (match.captured(2) == u"W" || match.captured(2) == u"C")
             ++scan.warnings[match.captured(3) + u' ' + event];
     }
@@ -644,8 +642,7 @@ QString readme(const QStringList& files, const QList<LogScan>& scans, const QStr
     t.raw(u"Cirrus diagnostic package"_s);
     t.raw(u"Made by Settings > Diagnostics > Export, "_s +
           QDateTime::currentDateTime().toString(Qt::ISODate) + u'.');
-    t.raw(u"Read the logs with tools/logs/cirrus_log.py (summary, timeline --around mark, "
-          "symbolize)."_s);
+    t.raw(u"Read the logs with tools/logs/cirrus_log.py (summary, timeline, symbolize)."_s);
     t.raw(QString());
     t.section(u"contents"_s);
     static const QHash<QString, QString> what = {
@@ -681,8 +678,6 @@ QString readme(const QStringList& files, const QList<LogScan>& scans, const QStr
                            : scan.ended            ? u"yes"_s
                            : scan.signal.isEmpty() ? u"no (killed, or the system went down)"_s
                                                    : u"no, "_s + scan.signal);
-        if (!scan.marks.isEmpty())
-            t.line(u"marks"_s, scan.marks.join(u", "));
         QList<std::pair<QString, int>> warnings;
         for (auto it = scan.warnings.cbegin(); it != scan.warnings.cend(); ++it)
             warnings.append({it.key(), it.value()});

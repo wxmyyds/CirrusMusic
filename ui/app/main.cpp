@@ -185,6 +185,8 @@ int main(int argc, char* argv[])
     cirrus::ui::SingleInstance instance;
     if (!instance.claim(link))
         return 0;
+    // The Diagnostics setting: off writes no session file, the console still gets records.
+    cirrus::log::setFileLogging(cirrus::ui::AppSettings().logEnabled());
     startLog();
     cirrus::log::info(lcApp, "app.platform",
                       {{"qpa", QGuiApplication::platformName()},

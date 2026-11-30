@@ -107,7 +107,10 @@ void ProviderRouter::neteaseDone(quint64 neteaseId, SessionToken context, Stream
     log::debug(lcPlayback, "router.to_bili",
                {{"song", it->query.song.value}, {"perm", withheld(result)},
                 {"preview", previewOnly(result)}});
-    const auto biliId = m_bili.resolve(it->context, it->query);
+    // Bilibili resolves at its own quality, not the NetEase request's.
+    auto biliQuery = it->query;
+    biliQuery.quality = it->query.biliQuality;
+    const auto biliId = m_bili.resolve(it->context, biliQuery);
     if (!biliId) {
         finish(ours, context, PlaybackFailure{PlaybackError::Unavailable});
         return;

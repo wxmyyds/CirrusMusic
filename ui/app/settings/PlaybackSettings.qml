@@ -9,6 +9,25 @@ SettingsGroup {
     glyph: Symbols.graphic_eq
     hue: "pink"
 
+    // Both sources' quality menus: the backend's AudioQuality (0–3).
+    readonly property var qualityOptions: [{
+            value: 0,
+            text: qsTr("标准"),
+            description: qsTr("128 kbps")
+        }, {
+            value: 1,
+            text: qsTr("极高"),
+            description: qsTr("320 kbps")
+        }, {
+            value: 2,
+            text: qsTr("无损"),
+            description: qsTr("FLAC，通常需要会员")
+        }, {
+            value: 3,
+            text: qsTr("Hi-Res"),
+            description: qsTr("高解析度 FLAC，通常需要会员")
+        }]
+
     SwitchSetting {
         text: qsTr("允许 Bilibili 音源")
         supportingText: qsTr("仅网易云明确受限或仅提供试听时使用；失败不切换音源\n字幕缺失时使用网易云歌词")
@@ -17,28 +36,18 @@ SettingsGroup {
     }
 
     MenuSetting {
-        text: qsTr("音质")
-        supportingText: qsTr("在线播放的音质；没有这一档时用最接近的")
-        // The backend's AudioQuality.
-        options: [{
-                value: 0,
-                text: qsTr("标准"),
-                description: qsTr("128 kbps")
-            }, {
-                value: 1,
-                text: qsTr("极高"),
-                description: qsTr("320 kbps")
-            }, {
-                value: 2,
-                text: qsTr("无损"),
-                description: qsTr("FLAC，通常需要会员")
-            }, {
-                value: 3,
-                text: qsTr("Hi-Res"),
-                description: qsTr("高解析度 FLAC，通常需要会员")
-            }]
+        text: qsTr("网易云音乐音质")
+        supportingText: qsTr("网易云在线播放的音质；没有这一档时用最接近的")
+        options: qualityOptions
         value: App.settings.audioQuality
         onChosen: value => App.settings.audioQuality = value
+    }
+    MenuSetting {
+        text: qsTr("Bilibili 音质")
+        supportingText: qsTr("Bilibili 音源的音质；与网易云音质互不影响，没有这一档时用最接近的")
+        options: qualityOptions
+        value: App.settings.biliQuality
+        onChosen: value => App.settings.biliQuality = value
     }
     ChoiceSetting {
         text: qsTr("歌曲衔接")

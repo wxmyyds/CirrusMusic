@@ -5,9 +5,9 @@ import Cirrus.Controls
 import Cirrus.Presentation
 import CirrusMusic
 
-// The app's log (docs/tasks/logging.md §7, settings.md S11): noting a problem's moment
-// (logging-v2 §4.4), detailed logging for a day, the folder, a package to send with a
-// problem, and clearing earlier sessions' files.
+// The app's log (docs/tasks/logging.md §7, settings.md S11): whether it is written at
+// all, detailed logging for a day, the folder, a package to send with a problem, and
+// clearing earlier sessions' files.
 SettingsGroup {
     id: group
 
@@ -20,13 +20,14 @@ SettingsGroup {
     // The page shows the files as of opening it.
     Component.onCompleted: App.diagnostics.refresh()
 
-    ActionSetting {
-        text: qsTr("记下刚才的问题")
-        supportingText: qsTr("出问题后马上记下，任何地方都可以按 Ctrl+Alt+Shift+D")
-        actionText: qsTr("记下")
-        onTriggered: App.diagnostics.mark()
+    SwitchSetting {
+        text: qsTr("记录日志")
+        supportingText: qsTr("写入日志文件，方便反馈问题时排查；关闭后不再写日志文件，重启后生效")
+        value: App.diagnostics.enabled
+        onSwitched: value => App.diagnostics.enabled = value
     }
     SwitchSetting {
+        visible: App.diagnostics.enabled
         text: qsTr("详细日志")
         supportingText: App.diagnostics.verboseEnds !== ""
                         ? qsTr("%1 自动关闭").arg(App.diagnostics.verboseEnds)

@@ -11,21 +11,6 @@ import Cirrus.Presentation
 SettingsGroup {
     id: group
 
-    // A key as printed on the keyboard (the fixed ones).
-    component Keycap: Rectangle {
-        property alias text: label.text
-        width: Math.max(32, label.implicitWidth + 24)
-        height: 32
-        radius: Theme.shape.small
-        color: ColorScope.scheme.surfaceContainerHighest
-        Text {
-            id: label
-            anchors.centerIn: parent
-            color: ColorScope.scheme.onSurfaceVariant
-            font: Theme.type.labelLarge.font
-        }
-    }
-
     title: qsTr("键盘快捷键")
     glyph: Symbols.keyboard
     hue: "grey"
@@ -191,18 +176,6 @@ SettingsGroup {
         focusPolicy: Qt.NoFocus
         hoverEnabled: false
     }
-    SettingRow {
-        text: qsTr("记下诊断时刻")
-        focusPolicy: Qt.NoFocus
-        hoverEnabled: false
-        Accessible.description: "Ctrl+Alt+Shift+D"
-        trailing: Component {
-            Keycap {
-                text: "Ctrl+Alt+Shift+D"
-            }
-        }
-    }
-
     Dialog {
         id: resetDialog
         title: qsTr("全部快捷键恢复默认？")

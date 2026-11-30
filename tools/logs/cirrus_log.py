@@ -2,15 +2,15 @@
 """Reads Cirrus logs and diagnostic packages (docs/tasks/logging-v2.md §7).
 
   cirrus_log.py summary  <zip|dir|file>...
-  cirrus_log.py timeline <zip|dir|file>... [--around mark|HH:MM:SS|ISO time]
+  cirrus_log.py timeline <zip|dir|file>... [--around HH:MM:SS|ISO time]
                          [--before 120] [--after 30] [--cat cirrus.ui] [--level W]
   cirrus_log.py symbolize <zip|dir|file>... --search <dir with the build's binaries>...
 
 `summary` prints the package's summary.txt and description.txt, then each session: when it
-ran, whether it ended, its marks and its most frequent warnings. `timeline` merges every
-record of every file in time order, with the flight recorder's debug records (written
-later, in log.context blocks) back where they happened; --around keeps the records near
-each user.mark or near a time. `symbolize` turns each app.crash's frames (module and
+ran, whether it ended, and its most frequent warnings. `timeline` merges every record of
+every file in time order, with the flight recorder's debug records (written later, in
+log.context blocks) back where they happened; --around keeps the records near a time.
+`symbolize` turns each app.crash's frames (module and
 offset, §5.3) into functions and lines with addr2line, from the binaries of the same build
 (the app.start record's build_id says which) with their debug symbols.
 """
@@ -91,7 +91,7 @@ def summary(args):
         state = "ended" if ended else f"did not end{', ' + signal[0] if signal else ''}"
         print(f"== {name}: {recs[0].time:%Y-%m-%d %H:%M:%S} .. {recs[-1].time:%H:%M:%S} ({state})")
         for r in recs:
-            if r.event in ("user.mark", "app.crash", "app.previous_session_unclean"):
+            if r.event in ("app.crash", "app.previous_session_unclean"):
                 print(f"   {r.time:%H:%M:%S} {r.event}{r.rest}")
         warnings = collections.Counter(
             f"{r.category} {r.event}" for r in recs if r.level in "WCF")
@@ -118,18 +118,15 @@ def timeline(args):
     if not recs:
         return
     if args.around:
-        if args.around == "mark":
-            centres = [r.time for r in recs if r.event == "user.mark"]
-        else:
-            centres = [parse_time(args.around, recs)]
+        centre = parse_time(args.around, recs)
         before = datetime.timedelta(seconds=args.before)
         after = datetime.timedelta(seconds=args.after)
-        recs = [r for r in recs if any(c - before <= r.time <= c + after for c in centres)]
+        recs = [r for r in recs if centre - before <= r.time <= centre + after]
     if args.cat:
-        recs = [r for r in recs if r.category.startswith(args.cat) or r.event == "user.mark"]
+        recs = [r for r in recs if r.category.startswith(args.cat)]
     if args.level:
         least = LEVELS.index(args.level)
-        recs = [r for r in recs if LEVELS.index(r.level) >= least or r.event == "user.mark"]
+        recs = [r for r in recs if LEVELS.index(r.level) >= least]
     last_source = None
     for r in recs:
         if len(logs) > 1 and r.source != last_source:

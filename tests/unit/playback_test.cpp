@@ -274,7 +274,7 @@ class PlaybackTest : public QObject
         auto token = first;
         if (target != 0) {
             accepted.song = SongId{"2"};
-            QVERIFY(player.preload(first, next, StreamQuery{{"2"}, AudioQuality::Standard, true}));
+            QVERIFY(player.preload(first, next, StreamQuery{{"2"}, AudioQuality::Standard, AudioQuality::Standard, true}));
             resolver.finish(1, accepted);
             token = next;
             if (target == 2)

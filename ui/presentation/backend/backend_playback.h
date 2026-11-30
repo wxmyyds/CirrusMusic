@@ -80,6 +80,7 @@ class BackendPlayback : public QObject, public PlaybackSource
     void setVolume(double volume) override;
     void setNormalization(bool on) override;
     void setBiliSourceEnabled(bool on) override;
+    void setBiliQuality(int quality) override;
     [[nodiscard]] BiliAccountState biliAccount() const override;
     void setBiliAccountHandler(std::function<void()> changed) override
     {

@@ -71,6 +71,7 @@ struct State {
 
     bool installed = false;
     bool console = true;
+    bool fileLogging = true; // whether start() may open a file; the setting gates it
     bool verbose = false;
     QtMessageHandler previous = nullptr;
     std::thread writer;
@@ -332,6 +333,8 @@ void writeLines(State& s, const std::deque<QByteArray>& lines)
         std::fflush(stderr);
     }
     if (!s.started) {
+        if (!s.fileLogging)
+            return; // off: the console has them, there is no file to fill
         for (const QByteArray& line : lines)
             if (s.held.size() < kHeldLimit)
                 s.held.append(line);
@@ -679,6 +682,8 @@ bool start(const FileOptions& options)
         QMutexLocker fileLock(&s.fileMutex);
         if (s.started)
             return true;
+        if (!s.fileLogging)
+            return true; // logging to disk is off: stderr only, no file
         s.options = options;
         QDir dir(options.directory);
         if (options.directory.isEmpty() || !dir.mkpath(QStringLiteral(".")))
@@ -792,6 +797,28 @@ void shutdown()
     s.lastCategory.clear();
     s.lastMessage.clear();
     s.installed = false;
+}
+
+void setFileLogging(bool on)
+{
+    auto& s = state();
+    QMutexLocker fileLock(&s.fileMutex);
+    s.fileLogging = on;
+    if (on || !s.started)
+        return;
+    // Turning it off: close this session's file and forget the records not written yet.
+    // The console keeps its records; log::files()/directory() report nothing from now on.
+    crash::logFd.store(-1);
+    s.file.close();
+    s.started = false;
+    s.held.clear();
+}
+
+bool fileLogging()
+{
+    auto& s = state();
+    QMutexLocker fileLock(&s.fileMutex);
+    return s.fileLogging;
 }
 
 void setVerbose(bool verbose)

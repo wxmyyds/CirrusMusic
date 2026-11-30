@@ -275,6 +275,8 @@ class BackendFacade final : public QObject
     [[nodiscard]] quint64 requestTogether(domain::TogetherRequest request);
     void cancelTogether(quint64 id);
     void setAllowBiliSource(bool enabled);
+    // The Bilibili source's own quality, used when the router hands a song to it.
+    void setBiliQuality(domain::AudioQuality quality);
     void retirePreload(); // keep accepting an advance already committed by the worker
     [[nodiscard]] bool retiringPreload() const { return m_retiringPreloadCommand != 0; }
     [[nodiscard]] bool allowBiliSource() const { return m_allowBiliSource; }
@@ -391,6 +393,7 @@ class BackendFacade final : public QObject
     QHash<quint64, domain::PlaybackSourceSelection> m_playbackSources;
     domain::SongId m_preloadSong;
     bool m_allowBiliSource = false;
+    domain::AudioQuality m_biliQuality = domain::AudioQuality::Standard;
     bool m_preloadAllowsBili = false;
     domain::PlaybackSnapshot m_playback;
     quint64 m_playbackGeneration = 0;

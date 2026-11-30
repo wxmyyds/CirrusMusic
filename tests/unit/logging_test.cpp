@@ -78,7 +78,11 @@ class LoggingTest : public QObject
 {
     Q_OBJECT
   private slots:
-    void cleanup() { log::shutdown(); }
+    void cleanup()
+    {
+        log::shutdown();
+        log::setFileLogging(true); // tests that turn it off do not leak into the next
+    }
 
     void fieldsAreSafeAndReadable()
     {
@@ -180,6 +184,38 @@ class LoggingTest : public QObject
         QCOMPARE(QFileInfo(file).permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther),
                  QFileDevice::Permissions{});
 #endif
+    }
+
+    void fileLoggingOff()
+    {
+        QTemporaryDir dir;
+        log::install(false);
+        log::setFileLogging(false);
+        QVERIFY(log::start(options(dir))); // no file, but not an error
+        QVERIFY(log::currentFile().isEmpty());
+        QVERIFY(log::directory().isEmpty());
+        log::info(lcPlayback, "not_on_disk", {"n", 1});
+        log::flush();
+        QVERIFY(log::files().isEmpty());
+        QVERIFY(QDir(dir.filePath(QStringLiteral("logs"))).isEmpty());
+        log::shutdown();
+    }
+
+    void fileLoggingTurnsOffMidSession()
+    {
+        QTemporaryDir dir;
+        log::install(false);
+        QVERIFY(log::start(options(dir)));
+        log::info(lcPlayback, "written", {"n", 1});
+        log::flush();
+        QVERIFY(!log::currentFile().isEmpty());
+        log::setFileLogging(false);
+        QVERIFY(log::currentFile().isEmpty());
+        QVERIFY(log::directory().isEmpty());
+        log::info(lcPlayback, "after_off", {"n", 2});
+        log::flush();
+        QVERIFY(log::files().isEmpty());
+        log::shutdown();
     }
 
     void optionalFieldsAndDurations()
