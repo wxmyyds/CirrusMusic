@@ -34,7 +34,9 @@ if len(sys.argv) > 2:
 ' "$name" "$expected_digest" "$expected_size"
 }
 
-tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$source_tag" --jq .object.sha 2>/dev/null || true)
+if ! tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$source_tag" --jq .object.sha 2>/dev/null); then
+    tag_sha=''
+fi
 if [[ -n $tag_sha && $tag_sha != "$SOURCE_COMMIT" ]]; then
     echo "::error::Source release tag $source_tag does not point to the selected source commit" >&2
     exit 1
