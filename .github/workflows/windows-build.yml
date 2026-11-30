@@ -26,28 +26,20 @@ permissions:
   contents: read
 
 jobs:
-  resolve-source:
-    name: Resolve exact package source
+  select-target:
+    name: Select package source and architecture
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.source.outputs.sha }}
+      matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - id: source
+        name: Resolve exact package source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  select-target:
-    name: Select Windows architecture
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - id: select
         env:
           ARCHITECTURE: ${{ inputs.architecture || 'all' }}
@@ -58,7 +50,7 @@ jobs:
 
   windows:
     name: Windows ${{ matrix.arch }} packages
-    needs: [resolve-source, select-target]
+    needs: select-target
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -70,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.resolve-source.outputs.sha }}
+          ref: ${{ needs.select-target.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-windows
         with:
@@ -84,5 +76,5 @@ jobs:
           name: cirrus-windows-${{ matrix.arch }}
           retention-days: 1
           overwrite: ${{ github.run_attempt > 1 }}
-          path: dist/*
+          path: dist/Cirrus-*-windows-*-setup.exe
           if-no-files-found: error

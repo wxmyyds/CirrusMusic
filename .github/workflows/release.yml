@@ -66,6 +66,31 @@ jobs:
             echo "tag=$TAG"
           } >> "$GITHUB_OUTPUT"
 
+  sources:
+    name: Package bundled-library sources
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Fetch and archive pinned LGPL/BSD sources
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          packaging/fetch-sources.sh build/library-sources
+          mkdir -p build/library-source-artifact
+          tar -C build -cJf "build/library-source-artifact/Cirrus-$VERSION-library-sources.tar.xz" library-sources
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cirrus-library-sources
+          retention-days: 1
+          overwrite: ${{ github.run_attempt > 1 }}
+          path: build/library-source-artifact/Cirrus-*-library-sources.tar.xz
+          if-no-files-found: error
+
   ci:
     name: Test release source
     needs: check
@@ -103,7 +128,7 @@ jobs:
 
   verify:
     name: Verify release assets (read only)
-    needs: [check, ci, linux, windows, macos]
+    needs: [check, sources, linux, windows, macos]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.check.outputs.version }}

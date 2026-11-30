@@ -89,23 +89,6 @@ def select_tests(target, arch):
     }
 
 
-def linux_build_rows(rows):
-    # Keep the library-source archive available for both a full Release matrix and
-    # a filtered manual build. Prefer the Debian x86_64 job when it is selected.
-    source_row = next(
-        (
-            index
-            for index, row in enumerate(rows)
-            if row["distribution"] == "debian" and row["arch"] == "x86_64"
-        ),
-        0,
-    )
-    return [
-        {**row, "collect_sources": index == source_row}
-        for index, row in enumerate(rows)
-    ]
-
-
 def select_linux_build(distribution, arch):
     if distribution not in LINUX_DISTRIBUTIONS:
         raise ValueError(f"unsupported Linux distribution: {distribution}")
@@ -116,7 +99,7 @@ def select_linux_build(distribution, arch):
         rows = [row for row in rows if row["arch"] == arch]
     if not rows:
         raise ValueError("the selected Linux build has no native targets")
-    return {"matrix": matrix(linux_build_rows(rows))}
+    return {"matrix": matrix(rows)}
 
 
 def select_platform_build(platform, arch):

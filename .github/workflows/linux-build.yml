@@ -34,29 +34,20 @@ permissions:
   contents: read
 
 jobs:
-  resolve-source:
-    name: Resolve exact package source
+  prepare-build:
+    name: Select package source and targets
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.source.outputs.sha }}
+      matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - id: source
+        name: Resolve exact package source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  prepare-build:
-    name: Select package targets
-    runs-on: ubuntu-24.04
-    needs: resolve-source
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - id: select
         name: Validate and select native package matrix
         env:
@@ -69,7 +60,7 @@ jobs:
 
   build:
     name: ${{ matrix.distribution }} ${{ matrix.arch }}
-    needs: [resolve-source, prepare-build]
+    needs: prepare-build
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-build.outputs.matrix) }}
@@ -102,7 +93,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.resolve-source.outputs.sha }}
+          ref: ${{ needs.prepare-build.outputs.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/setup-linux
@@ -122,16 +113,6 @@ jobs:
               "$TARGET_ARCH" "$GITHUB_WORKSPACE/dist"
           fi
 
-      - name: Collect corresponding bundled-library sources once
-        if: matrix.collect_sources == true
-        run: |
-          set -euo pipefail
-          version=$(sed -nE 's/^project\(CirrusMusic VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          packaging/fetch-sources.sh "$GITHUB_WORKSPACE/build/library-sources"
-          mkdir -p "$GITHUB_WORKSPACE/build/library-source-artifact"
-          tar -C "$GITHUB_WORKSPACE/build" -cJf "$GITHUB_WORKSPACE/build/library-source-artifact/Cirrus-$version-library-sources.tar.xz" library-sources
-
       - name: Save compiler cache
         if: always() && env.CIRRUS_CCACHE_KEY != '' && env.CIRRUS_CCACHE_HIT != 'true'
         uses: actions/cache/save@v6
@@ -149,14 +130,4 @@ jobs:
             dist/cirrus-*.pkg.tar.zst
             dist/cirrus_*.deb
             dist/cirrus-*.rpm
-          if-no-files-found: error
-
-      - name: Upload bundled-library sources separately
-        if: matrix.collect_sources == true
-        uses: actions/upload-artifact@v7
-        with:
-          name: cirrus-library-sources
-          retention-days: 1
-          overwrite: ${{ github.run_attempt > 1 }}
-          path: build/library-source-artifact/Cirrus-*-library-sources.tar.xz
           if-no-files-found: error
