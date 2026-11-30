@@ -28,6 +28,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-build-${{ inputs.ref || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   select-target:
     name: Select package source and architecture
