@@ -350,7 +350,8 @@ void BackendRuntimeTest::biliQrLoginThroughThread()
     f.biliQrHttp = [] {
         auto manager = std::make_unique<FakeGetManager>();
         auto auth = biliJson(R"({"code":0,"data":{"code":0}})");
-        auth.headers.append({"Set-Cookie", "SESSDATA=qr-test; Domain=.bilibili.com; Path=/; Secure; HttpOnly"});
+        auth.headers.append(std::pair<QByteArray, QByteArray>{
+            "Set-Cookie", "SESSDATA=qr-test; Domain=.bilibili.com; Path=/; Secure; HttpOnly"});
         manager->plans = {
             biliJson(R"({"code":0,"data":{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=test-key","qrcode_key":"test-key"}})"),
             auth};
