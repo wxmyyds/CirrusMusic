@@ -107,6 +107,7 @@ class BackendRuntime final : public QObject
     void audioCacheRequested(quint64 id, int action, qint64 value);
     void biliCookieRequested(QByteArray cookie, bool clear);
     void biliAccountChanged(cirrus::domain::BiliAccountState state);
+    void biliCookieSaveRejected();
     void biliQrRequested(quint64 attempt, bool begin);
     void biliQrChanged(cirrus::domain::BiliQrState state);
 

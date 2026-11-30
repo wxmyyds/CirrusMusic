@@ -144,6 +144,8 @@ void QrLogin::begin(quint64 attempt)
 
 void QrLogin::publish(BiliQrPhase phase, BiliQrError error)
 {
+    if (m_state.phase == phase && m_state.error == error)
+        return;
     m_state.phase = phase;
     m_state.error = error;
     emit changed(m_state);

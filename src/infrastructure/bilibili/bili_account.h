@@ -15,7 +15,7 @@ class Account final : public QObject
     Account(secrets::SecretStore& store, std::unique_ptr<QNetworkAccessManager> manager,
             QObject* parent = nullptr);
     void restore();
-    // Returns false when another keyring operation is still settling.
+    // Returns false while another account operation is in progress or closing.
     bool save(QByteArray cookie);
     void cancelSave();
     [[nodiscard]] bool busy() const { return m_phase != Phase::Idle; }

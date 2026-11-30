@@ -4,6 +4,7 @@
 #include "app_settings.h"
 #include "backend_mapping.h"
 #include "music_requests.h"
+#include "notice.h"
 #include "qr_image.h"
 
 #include "application/backend/backend_facade.h"
@@ -296,6 +297,10 @@ BackendPlayback::BackendPlayback(runtime::BackendRuntime& runtime, CatalogSource
         if (m_biliChanged)
             m_biliChanged();
     });
+    connect(&runtime, &runtime::BackendRuntime::biliCookieSaveRejected, this, [this] {
+        if (m_notice)
+            m_notice(noticed("bilibili.cookie_save_failed", tr("保存失败")));
+    });
     connect(&runtime, &runtime::BackendRuntime::biliQrChanged, this,
             [this](const domain::BiliQrState& state) {
                 using Phase = domain::BiliQrPhase;
@@ -363,7 +368,7 @@ BackendPlayback::BackendPlayback(runtime::BackendRuntime& runtime, CatalogSource
     connect(m_session, &ListeningSession::fmChanged, this, changed);
     connect(m_session, &ListeningSession::failureStreakExceeded, this, [this] {
         if (m_notice)
-            m_notice(tr("多首歌曲无法播放，已停止"));
+            m_notice(noticed("playback.failure_streak", tr("多首歌曲无法播放，已停止")));
     });
     // A session change retires the queue and playback.
     connect(&runtime.facade(), &application::BackendFacade::sessionChanged, this,

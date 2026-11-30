@@ -320,8 +320,8 @@ class BackendWorker final : public QObject
         }
         if (clear)
             m_biliAccount->clear();
-        else
-            m_biliAccount->save(std::move(cookie));
+        else if (!m_biliAccount->save(std::move(cookie)))
+            emit biliCookieSaveRejected();
     }
 
     void reportListening(ListeningReportCommand command)
@@ -545,6 +545,7 @@ class BackendWorker final : public QObject
     void playbackDelivered(cirrus::application::PlaybackDelivery delivery);
     void sourceDelivered(cirrus::domain::PlaybackSourceSelection selection);
     void biliAccountDelivered(cirrus::domain::BiliAccountState state);
+    void biliCookieSaveRejected();
     void biliQrDelivered(cirrus::domain::BiliQrState state);
     void reportDelivered(cirrus::application::ListeningReportDelivery delivery);
     void collectionDelivered(cirrus::application::CollectionDelivery delivery);
@@ -1127,6 +1128,8 @@ BackendRuntime::BackendRuntime(BackendConfig config, BackendFactories factories,
             }, Qt::QueuedConnection);
     connect(this, &BackendRuntime::biliCookieRequested, worker, &BackendWorker::biliCookie,
             Qt::QueuedConnection);
+    connect(worker, &BackendWorker::biliCookieSaveRejected, this,
+            &BackendRuntime::biliCookieSaveRejected, Qt::QueuedConnection);
     connect(worker, &BackendWorker::biliAccountDelivered, this,
             [this](domain::BiliAccountState state) {
                 m_biliAccount = state;

@@ -24,9 +24,7 @@ Player::Player(PlaybackSource* source, AppSettings* settings, QObject* parent)
     m_source->setBiliAccountHandler([this] { emit biliAccountChanged(); });
     m_source->setBiliQrHandler([this] { emit biliQrChanged(); });
     m_source->setChangedHandler([this]() { update(); });
-    m_source->setNoticeHandler([this](const QString& text) {
-        emit notice(noticed("playback.failure_streak", text));
-    });
+    m_source->setNoticeHandler([this](const QString& text) { emit notice(text); });
     if (m_settings) {
         m_source->setVolume(std::clamp(m_settings->volume(), 0.0, 1.0));
         m_source->setBiliSourceEnabled(m_settings->biliFallback());

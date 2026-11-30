@@ -128,6 +128,8 @@ class BiliQrLoginTest : public QObject
         auto manager = std::make_unique<test::FakeGetManager>();
         auto* fake = manager.get();
         fake->plans = {response(kGenerate), response(R"({"code":0,"data":{"code":86101}})"),
+                       response(R"({"code":0,"data":{"code":86101}})"),
+                       response(R"({"code":0,"data":{"code":86090}})"),
                        response(R"({"code":0,"data":{"code":86090}})"),
                        response(kSuccess, {kSession, "bili_jct=jct; Domain=.bilibili.com; Path=/"})};
         QrLogin qr(std::move(manager), clock.options());
@@ -137,14 +139,13 @@ class BiliQrLoginTest : public QObject
         QTRY_COMPARE(authorized.count(), 1);
         QCOMPARE(authorized.first().at(0).toULongLong(), quint64(42));
         QCOMPARE(authorized.first().at(1).toByteArray(), QByteArray("SESSDATA=from-header; bili_jct=jct"));
-        QCOMPARE(states.count(), 5);
+        QCOMPARE(states.count(), 4);
         QCOMPARE(qvariant_cast<BiliQrState>(states.at(0).first()).phase, BiliQrPhase::Loading);
         QCOMPARE(qvariant_cast<BiliQrState>(states.at(1).first()).phase, BiliQrPhase::WaitingForScan);
-        QCOMPARE(qvariant_cast<BiliQrState>(states.at(2).first()).phase, BiliQrPhase::WaitingForScan);
-        QCOMPARE(qvariant_cast<BiliQrState>(states.at(3).first()).phase, BiliQrPhase::WaitingForConfirmation);
+        QCOMPARE(qvariant_cast<BiliQrState>(states.at(2).first()).phase, BiliQrPhase::WaitingForConfirmation);
         QCOMPARE(lastState(states).phase, BiliQrPhase::Confirming);
         QVERIFY(lastState(states).loginUrl.isEmpty());
-        QCOMPARE(fake->requests.size(), 4);
+        QCOMPARE(fake->requests.size(), 6);
         for (const auto& request : fake->requests) {
             QVERIFY(!request.hasRawHeader("Cookie"));
             QCOMPARE(request.attribute(QNetworkRequest::CookieSaveControlAttribute).toInt(),
@@ -152,7 +153,7 @@ class BiliQrLoginTest : public QObject
         }
         QCoreApplication::processEvents();
         QCOMPARE(authorized.count(), 1);
-        QCOMPARE(fake->requests.size(), 4);
+        QCOMPARE(fake->requests.size(), 6);
     }
 
     void currentScanAddressIsAccepted()

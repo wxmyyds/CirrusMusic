@@ -44,8 +44,8 @@ qint64 resourceBytes(const QNetworkReply& reply, int status)
     }
     return -1;
 }
-} // namespace
 
+// Only the WEB QR protocol endpoints; never a general passport-host allowlist.
 bool passportUrl(const QUrl& url)
 {
     if (!url.isValid() || url.isRelative() || url.scheme() != QStringLiteral("https") ||
@@ -64,6 +64,7 @@ bool passportUrl(const QUrl& url)
     }
     return false;
 }
+} // namespace
 
 struct HttpClient::Pending {
     QNetworkReply* reply = nullptr;

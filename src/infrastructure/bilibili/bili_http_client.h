@@ -13,9 +13,6 @@ namespace cirrus::bilibili
 {
 enum class HttpScope { Provider, Subtitle, Passport };
 
-// Only the WEB QR protocol endpoints; never a general passport-host allowlist.
-bool passportUrl(const QUrl& url);
-
 // The desktop web identity every Bilibili endpoint and CDN request needs. One place, so the
 // API client and the media source's headers cannot drift.
 inline constexpr auto kBiliReferer = "https://www.bilibili.com/";
