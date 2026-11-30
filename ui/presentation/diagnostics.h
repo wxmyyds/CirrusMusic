@@ -29,12 +29,15 @@ class Diagnostics : public QObject
     QML_ELEMENT
     QML_UNCREATABLE("Use App.diagnostics")
     Q_PROPERTY(bool available READ available NOTIFY filesChanged)
+    // The app writes its session log to disk at all (App.settings.logEnabled). Off keeps
+    // the console output and writes no file; changed now, and for the next start.
+    Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(bool verbose READ verbose WRITE setVerbose NOTIFY verboseChanged)
     // When detailed logging turns off: "14:03", "明天 14:03"; empty when off.
     Q_PROPERTY(QString verboseEnds READ verboseEnds NOTIFY verboseChanged)
     Q_PROPERTY(qint64 bytes READ bytes NOTIFY filesChanged)
     // Newest first: {name, bytes, modified (ms since epoch), current, suggested}; suggested:
-    // this session, the one before, and any with a mark or that did not end (§5.2).
+    // this session, the one before, and any that did not end (§5.2).
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
     // Bytes in files of earlier sessions (what clear() removes).
     Q_PROPERTY(qint64 oldBytes READ oldBytes NOTIFY filesChanged)
@@ -46,6 +49,8 @@ class Diagnostics : public QObject
     explicit Diagnostics(AppSettings* settings, QObject* parent = nullptr);
 
     [[nodiscard]] bool available() const { return m_available; }
+    [[nodiscard]] bool enabled() const;
+    void setEnabled(bool enabled);
     [[nodiscard]] bool verbose() const;
     void setVerbose(bool verbose);
     [[nodiscard]] QString verboseEnds() const;
@@ -78,9 +83,6 @@ class Diagnostics : public QObject
     Q_INVOKABLE void playerShown(bool shown);
     // A notice shown from QML (C++ notices use noticed(), notice.h).
     Q_INVOKABLE void notice(const QString& id);
-    // "Something just went wrong" (§4.4): user.mark, the state of the UI, and the flight
-    // recorder written to the file; then `marked`.
-    Q_INVOKABLE void mark();
 
     // Watches which popup has the keyboard focus (dialogs and menus take it when they
     // open), and where the window is for ui.state.
@@ -100,9 +102,9 @@ class Diagnostics : public QObject
     void watch(QQmlEngine* engine);
 
   signals:
+    void enabledChanged();
     void verboseChanged();
     void filesChanged();
-    void marked();
     void exportingChanged();
     void exportFinished(bool ok);
 
@@ -128,7 +130,6 @@ class Diagnostics : public QObject
     QStringList m_pages; // HomePage>AlbumPage:123, bottom first
     QString m_popup;
     bool m_player = false;
-    int m_marks = 0;
 };
 
 } // namespace cirrus::ui

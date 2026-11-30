@@ -31,6 +31,9 @@ Player::Player(PlaybackSource* source, AppSettings* settings, QObject* parent)
         m_source->setBiliSourceEnabled(m_settings->biliFallback());
         connect(m_settings, &AppSettings::biliFallbackChanged, this,
                 [this] { m_source->setBiliSourceEnabled(m_settings->biliFallback()); });
+        m_source->setBiliQuality(m_settings->biliQuality());
+        connect(m_settings, &AppSettings::biliQualityChanged, this,
+                [this] { m_source->setBiliQuality(m_settings->biliQuality()); });
         m_source->setNormalization(m_settings->normalizeVolume());
         connect(m_settings, &AppSettings::normalizeVolumeChanged, this,
                 [this] { m_source->setNormalization(m_settings->normalizeVolume()); });

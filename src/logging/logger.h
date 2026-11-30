@@ -23,9 +23,14 @@ struct FileOptions {
 // Installs the handler; records are held until start(). Call it first in main(); the
 // process logs through it until shutdown().
 void install(bool console = true);
+// Whether the session's file is written (Settings › Diagnostics), on until the app says
+// otherwise; turning it off closes the file and drops what was held, keeping stderr.
+void setFileLogging(bool on);
+bool fileLogging();
 // Opens this session's file, writes the records held so far, removes old files, and
-// notes when the previous session did not end cleanly. False if the directory or the
-// file can't be made (the log stays on stderr).
+// notes when the previous session did not end cleanly. Does nothing (true) while file
+// logging is off. False if the directory or the file can't be made (the log stays on
+// stderr).
 bool start(const FileOptions& options);
 // Writes app.exit, drains everything, closes the file and puts Qt's handler back.
 void shutdown();

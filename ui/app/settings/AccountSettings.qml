@@ -80,13 +80,6 @@ SettingsGroup {
             }
         }
     }
-    ActionSetting {
-        // A failed validation/removal can leave an inactive Cookie in the keyring.
-        text: qsTr("Bilibili 登录凭证")
-        actionText: App.player.biliSignedIn ? qsTr("更新凭证") : qsTr("清除凭证")
-        actionEnabled: App.player.biliStatus !== 2
-        onTriggered: App.player.biliSignedIn ? cookieDialog.open() : clearCookieDialog.open()
-    }
     Dialog {
         id: cookieDialog
         title: qsTr("粘贴 Bilibili Cookie")

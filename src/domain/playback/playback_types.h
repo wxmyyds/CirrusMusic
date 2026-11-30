@@ -26,6 +26,9 @@ inline QString qualityName(AudioQuality quality)
 struct StreamQuery {
     SongId song;
     AudioQuality quality = AudioQuality::Standard;
+    // The Bilibili source's own quality, independent of `quality` (the NetEase request).
+    // The router hands it to the Bilibili resolver when it answers; other resolvers ignore it.
+    AudioQuality biliQuality = AudioQuality::Standard;
     // Whether a provider outside Netease may answer when Netease refuses the song. Off by
     // default; the single source is the user's setting, set where the play commands are built.
     bool allowBiliSource = false;

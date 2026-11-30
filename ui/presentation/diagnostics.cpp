@@ -91,6 +91,22 @@ Diagnostics::Diagnostics(AppSettings* settings, QObject* parent)
     refresh();
 }
 
+bool Diagnostics::enabled() const
+{
+    return m_settings ? m_settings->logEnabled() : log::fileLogging();
+}
+
+void Diagnostics::setEnabled(bool enabled)
+{
+    if (m_settings)
+        m_settings->setLogEnabled(enabled);
+    // The running session follows at once (closing or not opening its file); a turn-on
+    // opens nothing until the next start, as the row says.
+    log::setFileLogging(enabled);
+    refresh();
+    emit enabledChanged();
+}
+
 bool Diagnostics::verbose() const { return log::verbose(); }
 
 void Diagnostics::setVerbose(bool verbose)
@@ -145,8 +161,7 @@ void Diagnostics::refresh()
         if (previous.isEmpty() && !f.current)
             previous = session;
         const bool suggested = f.current || session == previous || [&f] {
-            const report::LogScan scan = report::scanLog(f.path);
-            return !scan.marks.isEmpty() || !scan.ended;
+            return !report::scanLog(f.path).ended;
         }();
         m_files.append(QVariantMap{{QStringLiteral("name"), f.name},
                                    {QStringLiteral("bytes"), f.bytes},
@@ -395,15 +410,6 @@ void Diagnostics::focusMoved()
         log::info(lcUiNav, "ui.popup", {{"name", popup}, {"open", true}});
     m_popup = popup;
     log::setContext("popup", popup);
-}
-
-void Diagnostics::mark()
-{
-    ++m_marks;
-    log::info(lcUiNav, "user.mark", {"n", m_marks});
-    logState("mark");
-    log::writeContext("mark");
-    emit marked();
 }
 
 // ui.state (§4.4): what the user was looking at, without a picture of it.

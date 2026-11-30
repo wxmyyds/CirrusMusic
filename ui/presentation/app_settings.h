@@ -94,9 +94,12 @@ class AppSettings : public QObject
     CIRRUS_SETTING(bool, statsByTime, setStatsByTime, "stats/byTime", false)
 
     // Playback.
-    // Requested stream quality, the backend's AudioQuality: Standard (0), Exhigh (1,
-    // default), Lossless, HiRes. The service answers with the best it has up to that.
+    // Requested NetEase stream quality, the backend's AudioQuality: Standard (0), Exhigh
+    // (1, default), Lossless, HiRes. The service answers with the best it has up to that.
     CIRRUS_SETTING(int, audioQuality, setAudioQuality, "playback/audioQuality", 1)
+    // The Bilibili source's own quality, the same AudioQuality scale and default, chosen
+    // independently of the NetEase one above.
+    CIRRUS_SETTING(int, biliQuality, setBiliQuality, "playback/biliQuality", 1)
     CIRRUS_SETTING(bool, biliFallback, setBiliFallback, "playback/biliFallback", false)
     // The last queue always comes back at startup (docs/ui/integration.md §6 D7); this
     // also plays it on.
@@ -187,6 +190,9 @@ class AppSettings : public QObject
     // 0.5–50 GiB, default 2 GiB (docs/tasks/audio-engine.md §7 Q2).
     CIRRUS_SETTING(qint64, audioCacheLimit, setAudioCacheLimit, "storage/audioCacheLimit",
                    qint64(2) << 30)
+    // Whether the app writes its session log to disk at all (Settings › Diagnostics).
+    // Off keeps the console output but writes no file; the next start honours it.
+    CIRRUS_SETTING(bool, logEnabled, setLogEnabled, "diagnostics/logEnabled", true)
     // Detailed logging is on until then (Settings › Diagnostics, docs/tasks/logging.md
     // §7); invalid or past: off.
     CIRRUS_SETTING(QDateTime, verboseLogUntil, setVerboseLogUntil, "diagnostics/verboseUntil",

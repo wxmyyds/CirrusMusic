@@ -179,22 +179,6 @@ AppWindow {
                 shell.focusMiniPlayer();
         }
     }
-    // "Something just went wrong": noted in the log with the UI's state (logging-v2 §4.4).
-    Shortcut {
-        sequence: "Ctrl+Alt+Shift+D"
-        context: Qt.ApplicationShortcut
-        onActivated: App.diagnostics.mark()
-    }
-    Connections {
-        target: App.diagnostics
-        function onMarked() {
-            const text = qsTr("已记下这一刻，导出诊断包时会一起带上");
-            if (player.opened)
-                player.notify(text);
-            else
-                shell.notify(text);
-        }
-    }
     // 复制链接 (pages/share.md §3): what plays while the player page is open, else the
     // page's own item.
     Shortcut {

@@ -315,6 +315,9 @@ class PlaybackSource
     // Volume normalization (a setting; the fake plays nothing to normalize).
     virtual void setNormalization(bool on) { Q_UNUSED(on); }
     virtual void setBiliSourceEnabled(bool on) { Q_UNUSED(on); }
+    // The Bilibili source's own quality (AppSettings::biliQuality), separate from the
+    // NetEase one; the fake has no use for it.
+    virtual void setBiliQuality(int quality) { Q_UNUSED(quality); }
     [[nodiscard]] virtual BiliAccountState biliAccount() const { return {}; }
     virtual void setBiliAccountHandler(std::function<void()> changed) { Q_UNUSED(changed); }
     virtual void saveBiliCookie(const QString& cookie) { Q_UNUSED(cookie); }

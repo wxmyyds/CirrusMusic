@@ -831,6 +831,11 @@ void BackendFacade::setAllowBiliSource(bool enabled)
             retirePreload(); // no fallback remains possible once NetEase was selected
     }
 }
+void BackendFacade::setBiliQuality(domain::AudioQuality quality)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    m_biliQuality = quality;
+}
 void BackendFacade::retirePreload()
 {
     if (m_preloadGeneration && !retiringPreload()) {
@@ -844,7 +849,8 @@ quint64 BackendFacade::playSong(domain::SongId song, domain::AudioQuality qualit
 {
     PlaybackCommand command;
     command.action = PlaybackAction::Play;
-    command.query = {std::move(song), quality, m_allowBiliSource && permitBiliSource};
+    command.query = {std::move(song), quality, m_biliQuality,
+                     m_allowBiliSource && permitBiliSource};
     command.intent = intent;
     return submitPlayback(command);
 }
@@ -853,7 +859,8 @@ quint64 BackendFacade::preloadSong(domain::SongId song, domain::AudioQuality qua
 {
     PlaybackCommand command;
     command.action = PlaybackAction::Preload;
-    command.query = {std::move(song), quality, m_allowBiliSource && permitBiliSource};
+    command.query = {std::move(song), quality, m_biliQuality,
+                     m_allowBiliSource && permitBiliSource};
     return submitPlayback(command);
 }
 quint64 BackendFacade::pausePlayback()
