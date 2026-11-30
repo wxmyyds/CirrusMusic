@@ -14,9 +14,10 @@ namespace cirrus::ui::updates
 // are tested on their own.
 
 enum class Architecture { Unknown, X86_64, Arm64 };
-enum class Install { Development, Arch, Deb, Fedora, WindowsSetup, WindowsZip, MacDmg };
+enum class Install { Development, Arch, Deb, Fedora, WindowsSetup, MacDmg };
 
-Install installForPackage(QStringView package, bool windowsUninstaller);
+// Only the Windows installer is a supported Windows package; ZIP builds are not.
+Install installForPackage(QStringView package, bool windowsInstaller);
 Architecture architectureForBuild(QStringView cpu);
 
 // A file of a release that the app downloads itself: the Windows installer.

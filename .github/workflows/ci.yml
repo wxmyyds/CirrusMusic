@@ -34,8 +34,11 @@ on:
 permissions:
   contents: read
 
+# A new CI for the same ref supersedes the previous one, regardless of manual
+# target/architecture inputs. Release calls set concurrency_scope so each run is
+# isolated and branch pushes never cancel a release's tests.
 concurrency:
-  group: ci-${{ inputs.concurrency_scope || github.workflow }}-${{ inputs.ref || github.ref }}-${{ inputs.target || 'all' }}-${{ inputs.architecture || 'all' }}
+  group: ci-${{ inputs.concurrency_scope || github.ref }}
   cancel-in-progress: true
 
 jobs:

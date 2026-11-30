@@ -139,7 +139,8 @@ QString installKind()
     if (QFileInfo::exists(dir + u"/CMakeCache.txt"_s))
         return u"development build"_s;
 #if defined(Q_OS_WIN)
-    return dir.contains(u"Program Files", Qt::CaseInsensitive) ? u"installer"_s : u"portable"_s;
+    // Only the Inno Setup installer is distributed for Windows.
+    return u"installer"_s;
 #elif defined(Q_OS_MACOS)
     return dir.contains(u".app/Contents") ? u"app bundle"_s : u"other"_s;
 #else

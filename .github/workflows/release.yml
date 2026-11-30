@@ -14,12 +14,8 @@ on:
         description: Release tag matching the source version (vX.Y.Z)
         type: string
         required: true
-      cpkg_ref:
-        description: arch-cloud-pkgs source ref (non-main is validation only)
-        type: string
-        default: main
       publish:
-        description: Publish GitHub Release and cpkg (disable for complete validation)
+        description: Publish GitHub Release (disable for complete validation)
         type: boolean
         default: true
 
@@ -39,7 +35,6 @@ jobs:
       version: ${{ steps.source.outputs.version }}
       commit: ${{ steps.source.outputs.commit }}
       tag: ${{ steps.source.outputs.tag }}
-      cpkg_commit: ${{ steps.cpkg.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,14 +43,8 @@ jobs:
       - id: source
         env:
           TAG: ${{ inputs.tag }}
-          PUBLISH: ${{ inputs.publish }}
-          CPKG_REF: ${{ inputs.cpkg_ref }}
         run: |
           set -euo pipefail
-          if [[ $PUBLISH == true && $CPKG_REF != main ]]; then
-            echo '::error::Publishing requires arch-cloud-pkgs main'
-            exit 1
-          fi
           version=$(sed -nE 's/^project\(CirrusMusic VERSION ([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|\)).*/\1/p' CMakeLists.txt)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $TAG == "v$version" ]] ||
             { echo '::error::Release tag must equal v plus project(VERSION)'; exit 1; }
@@ -76,18 +65,31 @@ jobs:
             echo "commit=$(git rev-parse HEAD)"
             echo "tag=$TAG"
           } >> "$GITHUB_OUTPUT"
-      - name: Check out the cpkg publisher for preflight
-        uses: actions/checkout@v7
+
+  sources:
+    name: Package bundled-library sources
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
         with:
-          repository: wxmyyds/arch-cloud-pkgs
-          ref: ${{ inputs.publish && 'refs/heads/main' || inputs.cpkg_ref }}
-          path: build/cpkg-repository
+          ref: ${{ needs.check.outputs.commit }}
           persist-credentials: false
-      - name: Check and lock the publisher commit
-        id: cpkg
+      - name: Fetch and archive pinned LGPL/BSD sources
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          commit=$(bash packaging/linux/arch/cpkg/check-source.sh build/cpkg-repository)
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          packaging/fetch-sources.sh build/library-sources
+          mkdir -p build/library-source-artifact
+          tar -C build -cJf "build/library-source-artifact/Cirrus-$VERSION-library-sources.tar.xz" library-sources
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cirrus-library-sources
+          retention-days: 1
+          overwrite: ${{ github.run_attempt > 1 }}
+          path: build/library-source-artifact/Cirrus-*-library-sources.tar.xz
+          if-no-files-found: error
 
   ci:
     name: Test release source
@@ -125,8 +127,8 @@ jobs:
       architecture: all
 
   verify:
-    name: Verify release assets and cpkg (read only)
-    needs: [check, ci, linux, windows, macos]
+    name: Verify release assets (read only)
+    needs: [check, sources, linux, windows, macos]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -145,8 +147,9 @@ jobs:
 
       - name: Verify complete platform inventory and checksums
         run: |
-          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
-          printf 'Source: `%s`\n\nTag: `%s`\n\nAll platform assets and the independent library source archive verified.\n' \
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist \
+            --from-artifacts artifacts --source-artifact cirrus-library-sources
+          printf 'Source: `%s`\n\nTag: `%s`\n\nAll platform installer assets verified; the library source archive is separate.\n' \
             "$SOURCE_COMMIT" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release inventory
@@ -160,22 +163,6 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Install Arch package metadata tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libarchive-tools jq zstd
-
-      - name: Check out the canonical cpkg publisher
-        uses: actions/checkout@v7
-        with:
-          repository: wxmyyds/arch-cloud-pkgs
-          ref: ${{ needs.check.outputs.cpkg_commit }}
-          path: build/cpkg-repository
-          persist-credentials: false
-
-      - name: Validate cpkg metadata without publication credentials
-        run: bash packaging/linux/arch/cpkg/publish.sh build/cpkg-repository dist false
-
   publish:
     name: Publish the verified release
     if: inputs.publish
@@ -184,7 +171,6 @@ jobs:
     permissions:
       actions: read
       contents: write
-      packages: write
     env:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.check.outputs.version }}
@@ -216,21 +202,12 @@ jobs:
         if: steps.recovery.outputs.existing == 'false'
         run: |
           set -euo pipefail
-          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist --from-artifacts artifacts
+          python3 packaging/release/inventory.py "$VERSION" "$SOURCE_COMMIT" "$TAG" dist \
+            --from-artifacts artifacts --source-artifact cirrus-library-sources
           cmp -- dist/BUILD-METADATA.json verified/BUILD-METADATA.json
           cmp -- dist/SHA256SUMS.txt verified/SHA256SUMS.txt
-      - name: Install Arch package metadata tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libarchive-tools jq zstd
-      - name: Check out the pinned cpkg publisher
-        uses: actions/checkout@v7
-        with:
-          repository: wxmyyds/arch-cloud-pkgs
-          ref: ${{ needs.check.outputs.cpkg_commit }}
-          path: build/cpkg-repository
-          persist-credentials: false
-      - name: Publish the same assets to cpkg and GitHub
+      - name: Publish the verified GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/release/publish.sh build/cpkg-repository
+          SOURCE_ARTIFACT_DIR: artifacts/cirrus-library-sources
+        run: bash packaging/release/publish.sh

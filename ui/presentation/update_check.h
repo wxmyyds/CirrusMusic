@@ -80,8 +80,8 @@ class UpdateCheck : public QObject
     [[nodiscard]] int downloadFailure() const { return m_downloadFailure; }
     [[nodiscard]] qreal downloadProgress() const;
 
-    // CMake's CIRRUS_PACKAGE is empty for development builds. The Windows ZIP and
-    // installer share a build and are distinguished at runtime. Call before the event loop.
+    // CMake's CIRRUS_PACKAGE is empty for development builds. Only the Windows installer
+    // is supported, so ZIP builds never check for updates. Call before the event loop.
     void setPackage(const QString& package);
 
     Q_INVOKABLE void check();

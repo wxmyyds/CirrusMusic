@@ -52,7 +52,7 @@ bool isDownloadUrl(const QUrl& url, QStringView version, QStringView name)
                QStringLiteral("/wxmyyds/CirrusMusic/releases/download/v%1/%2").arg(version, name);
 }
 
-Install installForPackage(QStringView package, bool windowsUninstaller)
+Install installForPackage(QStringView package, bool windowsInstaller)
 {
     if (package == u"arch")
         return Install::Arch;
@@ -60,8 +60,8 @@ Install installForPackage(QStringView package, bool windowsUninstaller)
         return Install::Deb;
     if (package == u"fedora")
         return Install::Fedora;
-    if (package == u"windows")
-        return windowsUninstaller ? Install::WindowsSetup : Install::WindowsZip;
+    if (package == u"windows" && windowsInstaller)
+        return Install::WindowsSetup;
     if (package == u"macos")
         return Install::MacDmg;
     return Install::Development;
@@ -95,8 +95,6 @@ QString packageFileName(QStringView version, Install install, Architecture archi
         return QStringLiteral("cirrus-%1-1.fc44.%2.rpm").arg(version, native);
     case Install::WindowsSetup:
         return QStringLiteral("Cirrus-%1-windows-%2-setup.exe").arg(version, windows);
-    case Install::WindowsZip:
-        return QStringLiteral("Cirrus-%1-windows-%2.zip").arg(version, windows);
     case Install::MacDmg:
         return QStringLiteral("Cirrus-%1-macos-%2.dmg").arg(version, macos);
     case Install::Development:

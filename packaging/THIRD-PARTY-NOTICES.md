@@ -36,8 +36,8 @@ Which libraries a package carries:
   Fedora additionally carries `libcirrus_eac3.so.2`: a private, symbol-isolated EAC3
   decoder selected by a Fedora-only Cirrus build patch. Other audio continues to use
   the official system libraries.
-- **Windows installer and zip, macOS dmg** carry Qt, both FFmpeg builds and
-  QtKeychain (on Windows linked into `Cirrus.exe`). The Windows packages also carry OpenSSL,
+- **Windows installer, macOS dmg** carry Qt, both FFmpeg builds and
+  QtKeychain (on Windows linked into `Cirrus.exe`). The Windows package also carries OpenSSL,
   zlib, zstd and the Microsoft Visual C++ runtime; the macOS dmg also carries OpenSSL and
   zstd, and uses the system's zlib.
 - **Native Arch packages** use the distribution's libraries.
