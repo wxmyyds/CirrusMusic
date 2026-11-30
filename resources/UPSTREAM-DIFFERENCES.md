@@ -20,7 +20,8 @@
 - 选定 Bilibili 后，它就是该曲目本次播放的音源。Bilibili 匹配或获取流失败会作为该曲目的失败处理，不再偷偷回退到网易云试听片段。
 - Bilibili 搜索匹配使用歌曲名称、首位歌手和时长等信息，按标题、作者、时长进行评分并选择视频及具体分 P。候选时长过度偏离原曲时会被过滤；这是启发式匹配，不保证得到原版录音。
 - 当前播放快照记录实际 provider、播放代次以及 Bilibili 的 `bvid`、`cid`、流标识。队列、歌词和桌面状态不会只根据网易云歌曲 ID 假定实际内容来自网易云。
-- Bilibili Cookie 可以在账户设置中粘贴、校验和清除，并通过系统钥匙串保存；不会因为密钥环不可用而降级写入普通设置文件。
+- Bilibili 登录弹窗提供扫码登录和粘贴 Cookie，与网易云复用二维码展示组件；不引入网页引擎。扫码凭据和手工 Cookie 都通过账号校验、系统密钥环保存后激活，退出登录会清除凭据；不会因为密钥环不可用而降级写入普通设置文件。
+- 扫码使用 Web 二维码生成/轮询接口，只接收轮询响应头中对 Bilibili API 有效的凭据；服务仅返回跨域 ticket 而不提供有效 Cookie 时会明确报错，当前不执行未经验证的 ticket 交换。关闭或刷新会取消旧请求，取消中的密钥环写入会在结束后恢复原已存凭据。
 
 主要实现：`src/application/playback/provider_router.*`、`src/infrastructure/bilibili/`、`src/infrastructure/netease/music/stream_resolver.*`、`src/domain/playback/media_source.h`、`ui/presentation/backend/backend_playback.*`、`ui/app/settings/AccountSettings.qml` 和 `ui/app/settings/PlaybackSettings.qml`。
 

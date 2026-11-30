@@ -467,6 +467,11 @@ target_link_libraries(tst_bili_api PRIVATE cirrus_bilibili Qt6::Test Qt6::Networ
 add_test(NAME bili_api COMMAND tst_bili_api)
 set_tests_properties(bili_api PROPERTIES TIMEOUT 20)
 
+qt_add_executable(tst_bili_qr_login unit/bili_qr_login_test.cpp support/fake_http.h)
+target_link_libraries(tst_bili_qr_login PRIVATE cirrus_bilibili Qt6::Test)
+add_test(NAME bili_qr_login COMMAND tst_bili_qr_login)
+set_tests_properties(bili_qr_login PROPERTIES TIMEOUT 20)
+
 qt_add_executable(tst_bili_http unit/bili_http_test.cpp support/fake_http.h)
 target_link_libraries(tst_bili_http PRIVATE cirrus_bilibili Qt6::Test)
 add_test(NAME bili_http COMMAND tst_bili_http)

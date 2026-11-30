@@ -1,11 +1,10 @@
 #include "backend_session.h"
+#include "qr_image.h"
 #include "logging/log.h"
 
 #include "application/backend/backend_facade.h"
 #include "domain/account/credential_login_types.h"
 #include "infrastructure/runtime/backend_runtime.h"
-
-#include <qrcodegen.hpp>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -64,27 +63,6 @@ QString failureText(const AuthFailure& failure, bool sms)
     }
     const QString what = sms ? tr("验证码发送失败") : tr("登录失败");
     return failure.providerCode ? tr("%1（%2）").arg(what).arg(*failure.providerCode) : what;
-}
-
-// The code for `url`, black on white with a two-module quiet zone; the dialog adds
-// white around it.
-QImage qrImage(const QUrl& url)
-{
-    try {
-        const auto code = qrcodegen::QrCode::encodeText(url.toEncoded().constData(),
-                                                        qrcodegen::QrCode::Ecc::MEDIUM);
-        constexpr int border = 2;
-        const int size = code.getSize();
-        QImage image(size + 2 * border, size + 2 * border, QImage::Format_RGB32);
-        image.fill(Qt::white);
-        for (int y = 0; y < size; ++y)
-            for (int x = 0; x < size; ++x)
-                if (code.getModule(x, y))
-                    image.setPixel(x + border, y + border, qRgb(0, 0, 0));
-        return image;
-    } catch (const qrcodegen::data_too_long&) {
-        return {};
-    }
 }
 
 account::QrPhase phaseOf(domain::QrLoginStatus status)
@@ -147,7 +125,7 @@ BackendSession::BackendSession(runtime::BackendRuntime& runtime, QObject* parent
             [this](domain::SessionToken, const domain::QrLoginChallenge& challenge) {
                 if (m_attempt != Attempt::Qr)
                     return;
-                m_state.qrImage = qrImage(challenge.loginUrl);
+                m_state.qrImage = loginQrImage(challenge.loginUrl);
                 ++m_state.qrSerial;
                 m_state.qrPhase =
                     m_state.qrImage.isNull() ? account::QrFailed : account::WaitingForScan;

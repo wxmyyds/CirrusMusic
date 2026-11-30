@@ -5,6 +5,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QUrlQuery>
 
 #include <algorithm>
 
@@ -45,6 +46,25 @@ qint64 resourceBytes(const QNetworkReply& reply, int status)
 }
 } // namespace
 
+bool passportUrl(const QUrl& url)
+{
+    if (!url.isValid() || url.isRelative() || url.scheme() != QStringLiteral("https") ||
+        url.port(-1) != -1 || !url.userInfo().isEmpty() || url.hasFragment() ||
+        url.toEncoded().size() > 8192)
+        return false;
+    const auto host = url.host();
+    const auto path = url.path(QUrl::FullyEncoded);
+    const auto query = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    if (host == QStringLiteral("passport.bilibili.com")) {
+        if (path == QStringLiteral("/x/passport-login/web/qrcode/generate"))
+            return !url.hasQuery();
+        if (path == QStringLiteral("/x/passport-login/web/qrcode/poll"))
+            return query.size() == 1 && query.first().first == QStringLiteral("qrcode_key") &&
+                   !query.first().second.isEmpty() && query.first().second.size() <= 1024;
+    }
+    return false;
+}
+
 struct HttpClient::Pending {
     QNetworkReply* reply = nullptr;
     QTimer* timer = nullptr;
@@ -52,6 +72,7 @@ struct HttpClient::Pending {
     qsizetype limit = 0;
     bool tooLarge = false;
     bool timedOut = false;
+    bool authentication = false;
 };
 
 HttpClient::HttpClient(QObject* parent)
@@ -82,7 +103,11 @@ quint64 HttpClient::get(QUrl url, QByteArray cookie, bool sendCookie, int timeou
                        qsizetype responseLimit, QByteArray range, HttpScope scope)
 {
     const bool api = scope == HttpScope::Provider && apiUrl(url);
-    if (scope == HttpScope::Subtitle) {
+    const bool passport = scope == HttpScope::Passport;
+    if (passport) {
+        if (!passportUrl(url))
+            return 0;
+    } else if (scope == HttpScope::Subtitle) {
         const auto host = url.host();
         if (!url.isValid() || url.isRelative() || url.scheme() != QStringLiteral("https") ||
             !url.userInfo().isEmpty() || url.port(-1) != -1 || url.hasFragment() ||
@@ -99,7 +124,7 @@ quint64 HttpClient::get(QUrl url, QByteArray cookie, bool sendCookie, int timeou
     request.setRawHeader("User-Agent", kBiliUserAgent);
     request.setRawHeader("Referer", kBiliReferer);
     request.setRawHeader("Origin", kOrigin);
-    request.setRawHeader("Accept", api ? "application/json" : "*/*");
+    request.setRawHeader("Accept", api || passport ? "application/json" : "*/*");
     request.setRawHeader("Accept-Encoding", "identity");
     if (!range.isEmpty())
         request.setRawHeader("Range", range);
@@ -108,6 +133,7 @@ quint64 HttpClient::get(QUrl url, QByteArray cookie, bool sendCookie, int timeou
 
     const auto id = ++m_nextId;
     auto pending = std::make_shared<Pending>();
+    pending->authentication = passport;
     pending->limit = std::clamp<qsizetype>(responseLimit, 1024, 16 * 1024 * 1024);
     pending->reply = m_manager->get(request);
     pending->timer = new QTimer(this);
@@ -131,6 +157,40 @@ quint64 HttpClient::get(QUrl url, QByteArray cookie, bool sendCookie, int timeou
         HttpOutcome outcome;
         outcome.status = reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         outcome.riskControl = outcome.status == 412;
+        if (pending->authentication) {
+            // Preserve repeated Set-Cookie fields (including Expires commas). Bound both
+            // parsing work and the returned list; never combine header values with commas.
+            qsizetype bytes = 0;
+            bool overflow = false;
+            for (const auto& header : reply.rawHeaderPairs()) {
+                if (header.first.compare("Set-Cookie", Qt::CaseInsensitive) != 0)
+                    continue;
+                bytes += header.second.size();
+                if (bytes > 32 * 1024 || header.second.size() > 8192) {
+                    overflow = true;
+                    break;
+                }
+                const auto parsed = QNetworkCookie::parseCookies(header.second);
+                for (const auto& cookie : parsed) {
+                    auto domain = cookie.domain().toLower();
+                    if (domain.startsWith(QLatin1Char('.')))
+                        domain.remove(0, 1);
+                    const auto host = reply.url().host().toLower();
+                    if (domain.isEmpty() || host == domain ||
+                        (domain == QStringLiteral("bilibili.com") &&
+                         host.endsWith(QStringLiteral(".bilibili.com"))))
+                        outcome.cookies.append(cookie);
+                }
+                if (outcome.cookies.size() > 64) {
+                    overflow = true;
+                    break;
+                }
+            }
+            if (overflow) {
+                pending->tooLarge = true;
+                outcome.cookies.clear();
+            }
+        }
         const auto encoding = reply.rawHeader("Content-Encoding").trimmed().toLower();
         const bool encoded = !encoding.isEmpty() && encoding != "identity";
         if (!encoded)

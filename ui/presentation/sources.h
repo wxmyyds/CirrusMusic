@@ -322,6 +322,10 @@ class PlaybackSource
     virtual void setBiliAccountHandler(std::function<void()> changed) { Q_UNUSED(changed); }
     virtual void saveBiliCookie(const QString& cookie) { Q_UNUSED(cookie); }
     virtual void clearBiliCookie() {}
+    [[nodiscard]] virtual BiliQrSnapshot biliQrLogin() const { return {}; }
+    virtual void setBiliQrHandler(std::function<void()> changed) { Q_UNUSED(changed); }
+    virtual void beginBiliQrLogin() {}
+    virtual void cancelBiliQrLogin() {}
     // How one track goes into the next (AppSettings::trackTransition) and the crossfade's
     // length; a setting the fake has no use for either.
     virtual void setTransition(int mode, int crossfadeSeconds)

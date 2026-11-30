@@ -22,6 +22,7 @@ Player::Player(PlaybackSource* source, AppSettings* settings, QObject* parent)
     if (!m_source)
         return;
     m_source->setBiliAccountHandler([this] { emit biliAccountChanged(); });
+    m_source->setBiliQrHandler([this] { emit biliQrChanged(); });
     m_source->setChangedHandler([this]() { update(); });
     m_source->setNoticeHandler([this](const QString& text) {
         emit notice(noticed("playback.failure_streak", text));
@@ -66,6 +67,42 @@ void Player::clearBiliCookie()
 {
     if (m_source)
         m_source->clearBiliCookie();
+}
+
+int Player::biliQrPhase() const
+{
+    return m_source ? int(m_source->biliQrLogin().phase) : int(account::NoQr);
+}
+
+QString Player::biliQrImage() const
+{
+    if (!m_source)
+        return {};
+    const auto state = m_source->biliQrLogin();
+    return state.image.isNull() ? QString()
+                               : QStringLiteral("image://qr/bilibili/%1").arg(state.serial);
+}
+
+QString Player::biliQrError() const
+{
+    return m_source ? m_source->biliQrLogin().error : QString();
+}
+
+QImage Player::biliQrPixels() const
+{
+    return m_source ? m_source->biliQrLogin().image : QImage();
+}
+
+void Player::beginBiliQrLogin()
+{
+    if (m_source)
+        m_source->beginBiliQrLogin();
+}
+
+void Player::cancelBiliQrLogin()
+{
+    if (m_source)
+        m_source->cancelBiliQrLogin();
 }
 
 void Player::applyModes()

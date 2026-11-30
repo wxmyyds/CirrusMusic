@@ -76,31 +76,12 @@ SettingsGroup {
                 glyph: App.player.biliSignedIn ? Symbols.logout : Symbols.login
                 text: App.player.biliSignedIn ? qsTr("退出登录") : qsTr("登录")
                 enabled: App.player.biliStatus !== 2
-                onClicked: App.player.biliSignedIn ? clearCookieDialog.open() : cookieDialog.open()
+                onClicked: App.player.biliSignedIn ? clearCookieDialog.open() : biliLoginDialog.open()
             }
         }
     }
-    Dialog {
-        id: cookieDialog
-        title: qsTr("粘贴 Bilibili Cookie")
-        supportingText: qsTr("Cookie 等同登录凭证，请勿分享。只保存在系统密钥环，不保存到普通设置。")
-        acceptText: qsTr("校验并保存")
-        rejectText: qsTr("取消")
-        acceptEnabled: App.player.biliStatus !== 2 && cookieInput.text.trim().length > 0
-        initialFocusItem: cookieInput
-        onAccepted: {
-            App.player.saveBiliCookie(cookieInput.text);
-            cookieInput.clear();
-        }
-        onRejected: cookieInput.clear()
-        onAboutToShow: cookieInput.clear()
-        TextField {
-            id: cookieInput
-            width: parent.width
-            label: qsTr("Cookie")
-            echoMode: TextInput.Password
-            maximumLength: 16384
-        }
+    BiliLoginDialog {
+        id: biliLoginDialog
     }
     Dialog {
         id: clearCookieDialog

@@ -44,6 +44,8 @@ qt_add_qml_module(appCirrusMusic
         StatsSongsPage.qml
         SongPage.qml
         LoginDialog.qml
+        LoginQrPane.qml
+        BiliLoginDialog.qml
         AddToPlaylistDialog.qml
         ChartCard.qml
         SettingsPage.qml

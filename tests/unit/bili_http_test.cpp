@@ -11,6 +11,175 @@ class BiliHttpTest : public QObject
 {
     Q_OBJECT
   private slots:
+    void passportHasAnIndependentBoundary()
+    {
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        HttpClient client(std::move(manager));
+        for (const auto* raw : {
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=synthetic"}) {
+            const QUrl url(QString::fromLatin1(raw));
+            QCOMPARE(client.get(url, "SESSDATA=must-not-send", true), quint64(0));
+            QVERIFY(client.get(url, "SESSDATA=must-not-send", true, 15000, 4096, {}, HttpScope::Passport));
+            QVERIFY(!fake->requests.last().hasRawHeader("Cookie"));
+            QCOMPARE(fake->requests.last().attribute(QNetworkRequest::CookieLoadControlAttribute).toInt(),
+                     int(QNetworkRequest::Manual));
+            QCOMPARE(fake->requests.last().attribute(QNetworkRequest::CookieSaveControlAttribute).toInt(),
+                     int(QNetworkRequest::Manual));
+            QCOMPARE(fake->requests.last().attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                     int(QNetworkRequest::ManualRedirectPolicy));
+        }
+        for (const auto* raw : {
+                 "https://api.bilibili.com/x/web-interface/nav", "https://cn.bilivideo.com/a",
+                 "https://aisubtitle.hdslb.com/a", "https://passport.bilibili.com/other",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/generate?extra=1",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=a&qrcode_key=b",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=a&url=https://evil.example/",
+                 "http://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+                 "https://user@passport.bilibili.com/x/passport-login/web/qrcode/generate",
+                 "https://passport.bilibili.com:443/x/passport-login/web/qrcode/generate",
+                 "https://passport.bilibili.com/x/passport-login/web/qrcode/generate#fragment",
+                 "https://passport.biligame.com/x/passport-login/web/qrcode/generate",
+                 "https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=synthetic",
+                 "https://passport.bilibili.com/x/passport-login/web/crossDomain?ticket=a",
+                 "https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=",
+                 "https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=a&ticket=b",
+                 "https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=a&redirect=https://evil.example/"})
+            QCOMPARE(client.get(QUrl(QString::fromLatin1(raw)), {}, false, 15000, 4096, {}, HttpScope::Passport),
+                     quint64(0));
+        QCOMPARE(fake->requests.size(), 2);
+    }
+
+    void onlyPassportReturnsCookies_data()
+    {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<int>("scope");
+        QTest::addColumn<int>("cookieCount");
+        QTest::newRow("passport")
+            << QStringLiteral("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
+            << int(HttpScope::Passport) << 3;
+        QTest::newRow("provider") << QStringLiteral("https://api.bilibili.com/a") << int(HttpScope::Provider) << 0;
+        QTest::newRow("cdn") << QStringLiteral("https://cn.bilivideo.com/a") << int(HttpScope::Provider) << 0;
+        QTest::newRow("subtitle") << QStringLiteral("https://aisubtitle.hdslb.com/a") << int(HttpScope::Subtitle) << 0;
+    }
+
+    void onlyPassportReturnsCookies()
+    {
+        QFETCH(QString, url);
+        QFETCH(int, scope);
+        QFETCH(int, cookieCount);
+        auto manager = std::make_unique<test::FakeGetManager>();
+        test::Plan plan;
+        plan.headers = {{"Set-Cookie", "SESSDATA=old; Domain=.bilibili.com; Path=/; HttpOnly"},
+                        {"set-cookie", "bili_jct=j; Domain=.bilibili.com; Path=/; Expires=Tue, 01 Jan 2041 00:00:00 GMT"},
+                        {"Set-Cookie", "SESSDATA=new; Domain=.bilibili.com; Path=/"}};
+        manager->plans = {plan};
+        HttpClient client(std::move(manager));
+        QSignalSpy spy(&client, &HttpClient::completed);
+        QVERIFY(client.get(QUrl(url), {}, false, 15000, 4096, {}, HttpScope(scope)));
+        QTRY_COMPARE(spy.count(), 1);
+        const auto outcome = qvariant_cast<HttpOutcome>(spy.first().at(1));
+        QVERIFY(outcome.ok);
+        QCOMPARE(outcome.cookies.size(), cookieCount);
+        if (cookieCount) {
+            QCOMPARE(outcome.cookies.at(0).value(), QByteArray("old"));
+            QVERIFY(outcome.cookies.at(0).isHttpOnly());
+            QCOMPARE(outcome.cookies.at(1).name(), QByteArray("bili_jct"));
+            QCOMPARE(outcome.cookies.at(2).value(), QByteArray("new"));
+        }
+    }
+
+    void cookieOriginsAreValidated()
+    {
+        auto manager = std::make_unique<test::FakeGetManager>();
+        test::Plan plan;
+        plan.headers = {{"Set-Cookie", "SESSDATA=valid; Domain=.bilibili.com; Path=/"},
+                        {"Set-Cookie", "SESSDATA=sibling; Domain=api.bilibili.com; Path=/"},
+                        {"Set-Cookie", "SESSDATA=game; Domain=.biligame.com; Path=/"},
+                        {"Set-Cookie", "SESSDATA=invalid; Domain=com; Path=/"},
+                        {"Set-Cookie", "sid=host-only; Path=/"}};
+        manager->plans = {plan};
+        HttpClient client(std::move(manager));
+        QSignalSpy spy(&client, &HttpClient::completed);
+        QVERIFY(client.get(QUrl("https://passport.bilibili.com/x/passport-login/web/qrcode/generate"),
+                           {}, false, 15000, 4096, {}, HttpScope::Passport));
+        QTRY_COMPARE(spy.size(), 1);
+        const auto outcome = qvariant_cast<HttpOutcome>(spy.first().at(1));
+        QVERIFY(outcome.ok);
+        QCOMPARE(outcome.cookies.size(), 2);
+        QCOMPARE(outcome.cookies.first().value(), QByteArray("valid"));
+        QCOMPARE(outcome.cookies.last().value(), QByteArray("host-only"));
+    }
+
+    void passportCookieParsingIsBounded_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("count") << 0;
+        QTest::newRow("single-header") << 1;
+        QTest::newRow("total-header-bytes") << 2;
+    }
+
+    void passportCookieParsingIsBounded()
+    {
+        QFETCH(int, kind);
+        auto manager = std::make_unique<test::FakeGetManager>();
+        test::Plan plan;
+        plan.headers.clear();
+        if (kind == 0) {
+            for (int i = 0; i < 65; ++i)
+                plan.headers.append({"Set-Cookie", "sid=" + QByteArray::number(i) + "; Domain=.bilibili.com; Path=/"});
+        } else if (kind == 1) {
+            plan.headers.append({"Set-Cookie", "sid=" + QByteArray(8193, 'a')});
+        } else {
+            for (int i = 0; i < 5; ++i)
+                plan.headers.append({"Set-Cookie", "sid=" + QByteArray(7000, 'a')});
+        }
+        manager->plans = {plan};
+        HttpClient client(std::move(manager));
+        QSignalSpy spy(&client, &HttpClient::completed);
+        QVERIFY(client.get(QUrl("https://passport.bilibili.com/x/passport-login/web/qrcode/generate"),
+                           {}, false, 15000, 4096, {}, HttpScope::Passport));
+        QTRY_COMPARE(spy.count(), 1);
+        const auto outcome = qvariant_cast<HttpOutcome>(spy.first().at(1));
+        QVERIFY(!outcome.ok);
+        QCOMPARE(outcome.error, QStringLiteral("too-large"));
+        QVERIFY(outcome.cookies.isEmpty());
+    }
+
+    void redirectsRemainFailures_data()
+    {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<int>("scope");
+        QTest::newRow("passport")
+            << QStringLiteral("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
+            << int(HttpScope::Passport);
+        QTest::newRow("provider") << QStringLiteral("https://api.bilibili.com/a") << int(HttpScope::Provider);
+        QTest::newRow("subtitle") << QStringLiteral("https://aisubtitle.hdslb.com/a") << int(HttpScope::Subtitle);
+    }
+
+    void redirectsRemainFailures()
+    {
+        QFETCH(QString, url);
+        QFETCH(int, scope);
+        auto manager = std::make_unique<test::FakeGetManager>();
+        auto* fake = manager.get();
+        test::Plan plan;
+        plan.status = 302;
+        plan.headers = {{"Location", "https://evil.example/target"}};
+        manager->plans = {plan};
+        HttpClient client(std::move(manager));
+        QSignalSpy spy(&client, &HttpClient::completed);
+        QVERIFY(client.get(QUrl(url), {}, false, 15000, 4096, {}, HttpScope(scope)));
+        QTRY_COMPARE(spy.count(), 1);
+        const auto outcome = qvariant_cast<HttpOutcome>(spy.first().at(1));
+        QVERIFY(!outcome.ok);
+        QCOMPARE(outcome.error, QStringLiteral("status"));
+        QCOMPARE(fake->requests.size(), 1);
+    }
+
     void cookieCannotReachCdn()
     {
         auto manager = std::make_unique<test::FakeGetManager>();

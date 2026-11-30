@@ -115,73 +115,15 @@ Dialog {
         width: parent.width
 
         // QR code.
-        Column {
+        LoginQrPane {
             id: qrSide
-            width: 264
-            spacing: 16
-
-            // The code on white whatever the theme, so phones can read it.
-            Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 216
-                height: 216
-                radius: Theme.shape.large
-                color: "white"
-
-                Image {
-                    anchors.centerIn: parent
-                    width: 184
-                    height: 184
-                    source: dialog.visible ? App.session.qrLogin.qrImage : ""
-                    sourceSize: Qt.size(184, 184)
-                    smooth: false
-                    cache: false
-                    opacity: dialog.phase === Account.WaitingForScan ? 1 : 0.15
-                }
-                LoadingIndicator {
-                    anchors.centerIn: parent
-                    visible: dialog.form.busy || dialog.phase === Account.NoQr
-                             || dialog.phase === Account.WaitingForConfirmation
-                             || dialog.phase === Account.Confirming
-                    color: Theme.color.primary
-                }
-                Button {
-                    anchors.centerIn: parent
-                    visible: !dialog.form.busy && (dialog.phase === Account.QrExpired
-                                                   || dialog.phase === Account.QrFailed)
-                    variant: Md.Filled
-                    glyph: Symbols.refresh
-                    text: qsTr("刷新二维码")
-                    onClicked: App.session.refreshQr()
-                }
-            }
-
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: {
-                    if (dialog.form.busy)
-                        return qsTr("正在登录……");
-                    switch (dialog.phase) {
-                    case Account.WaitingForScan:
-                        return qsTr("用手机上的音乐 App 扫码");
-                    case Account.WaitingForConfirmation:
-                        return qsTr("已扫码，请在手机上确认");
-                    case Account.Confirming:
-                        return qsTr("正在登录……");
-                    case Account.QrExpired:
-                        return qsTr("二维码已过期");
-                    case Account.QrFailed:
-                        return qsTr("登录失败，请刷新二维码");
-                    default:
-                        return App.session.signedIn ? qsTr("已登录") : qsTr("正在获取二维码……");
-                    }
-                }
-                color: dialog.phase === Account.QrFailed && !dialog.form.busy
-                       ? Theme.color.error : Theme.color.onSurface
-                font: Theme.type.bodyLarge.font
-            }
+            active: dialog.visible
+            phase: dialog.phase
+            qrImage: App.session.qrLogin.qrImage
+            scanText: qsTr("用手机上的音乐 App 扫码")
+            busy: dialog.form.busy
+            signedIn: App.session.signedIn
+            onRefreshRequested: App.session.refreshQr()
         }
 
         // "或" between the two ways.

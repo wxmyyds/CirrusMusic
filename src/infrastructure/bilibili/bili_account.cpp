@@ -48,7 +48,11 @@ void Account::finish(BiliAccountStatus status)
 {
     m_phase = Phase::Idle;
     m_candidate.clear();
+    m_saveCanceled = false;
+    const bool saving = std::exchange(m_saving, false);
     publish(status);
+    if (saving)
+        emit saveFinished(status);
 }
 
 void Account::activate(QByteArray cookie, QString name)
@@ -71,23 +75,85 @@ void Account::restore()
             return remove(BiliAccountStatus::LoggedOut);
         if (m_closing)
             return finish(BiliAccountStatus::LoggedOut);
-        if (result.error == secrets::SecretError::NotFound)
+        if (result.error == secrets::SecretError::NotFound) {
+            m_storedCookie.clear();
+            m_storageKnown = true;
             return finish(BiliAccountStatus::LoggedOut);
+        }
         if (!result.ok())
             return finish(BiliAccountStatus::StorageError);
+        m_storedCookie = result.data;
+        m_storageKnown = true;
         if (!validCookie(result.data))
             return remove(BiliAccountStatus::InvalidCookie);
         check(result.data.trimmed(), true);
     });
 }
 
-void Account::save(QByteArray cookie)
+bool Account::save(QByteArray cookie)
 {
     if (m_closing || m_phase != Phase::Idle)
+        return false;
+    m_saving = true;
+    if (!validCookie(cookie)) {
+        finish(BiliAccountStatus::InvalidCookie);
+        return true;
+    }
+    cookie = cookie.trimmed();
+    if (m_storageKnown) {
+        check(std::move(cookie), false);
+        return true;
+    }
+    // Capture the exact prior entry before replacing it, including an entry whose
+    // nav request failed earlier. Cancellation must not erase an unvalidated login.
+    m_phase = Phase::Reading;
+    publish(BiliAccountStatus::Checking);
+    m_store.read(kCookieKey, this, [this, cookie = std::move(cookie)](secrets::SecretResult result) mutable {
+        if (std::exchange(m_clearRequested, false))
+            return remove(BiliAccountStatus::LoggedOut);
+        if (m_saveCanceled || m_closing)
+            return finish(m_cookie.isEmpty() ? BiliAccountStatus::LoggedOut : BiliAccountStatus::LoggedIn);
+        if (!result.ok() && result.error != secrets::SecretError::NotFound)
+            return finish(BiliAccountStatus::StorageError);
+        m_storedCookie = result.ok() ? result.data : QByteArray{};
+        m_storageKnown = true;
+        check(std::move(cookie), false);
+    });
+    return true;
+}
+
+void Account::cancelSave()
+{
+    if (!m_saving)
         return;
-    if (!validCookie(cookie))
-        return publish(BiliAccountStatus::InvalidCookie);
-    check(cookie.trimmed(), false);
+    if (m_phase == Phase::Writing || m_phase == Phase::Reading) {
+        m_saveCanceled = true;
+        return; // settle the store operation before allowing another save
+    }
+    if (m_phase != Phase::Validating)
+        return;
+    if (const auto id = std::exchange(m_httpId, 0))
+        m_http->cancel(id);
+    finish(m_cookie.isEmpty() ? BiliAccountStatus::LoggedOut : BiliAccountStatus::LoggedIn);
+}
+
+void Account::rollbackCanceledSave()
+{
+    m_phase = Phase::RollingBack;
+    m_candidate.clear();
+    const auto settled = [this](secrets::SecretError error) {
+        if (std::exchange(m_clearRequested, false))
+            return remove(BiliAccountStatus::LoggedOut);
+        if (error != secrets::SecretError::None && error != secrets::SecretError::NotFound) {
+            m_storageKnown = false;
+            return finish(BiliAccountStatus::StorageError);
+        }
+        finish(m_cookie.isEmpty() ? BiliAccountStatus::LoggedOut : BiliAccountStatus::LoggedIn);
+    };
+    if (m_storedCookie.isEmpty())
+        m_store.remove(kCookieKey, this, settled);
+    else
+        m_store.write(kCookieKey, m_storedCookie, this, settled);
 }
 
 void Account::clear()
@@ -96,7 +162,7 @@ void Account::clear()
         return;
     // Never leave the old credential active while waiting for the keyring.
     // An already submitted keyring read/write must settle before removing its entry.
-    if (m_phase == Phase::Reading || m_phase == Phase::Writing) {
+    if (m_phase == Phase::Reading || m_phase == Phase::Writing || m_phase == Phase::RollingBack) {
         m_clearRequested = true;
         if (!m_cookie.isEmpty()) {
             activate({}, {});
@@ -118,6 +184,12 @@ void Account::remove(BiliAccountStatus status)
     if (notify)
         publish(BiliAccountStatus::Checking);
     m_store.remove(kCookieKey, this, [this, status](secrets::SecretError error) {
+        if (error == secrets::SecretError::None || error == secrets::SecretError::NotFound) {
+            m_storedCookie.clear();
+            m_storageKnown = true;
+        } else {
+            m_storageKnown = false;
+        }
         finish(error == secrets::SecretError::None || error == secrets::SecretError::NotFound
                    ? status : BiliAccountStatus::StorageError);
     });
@@ -125,6 +197,7 @@ void Account::remove(BiliAccountStatus status)
 
 void Account::close()
 {
+    cancelSave();
     m_closing = true;
     m_candidate.clear();
     if (const auto id = std::exchange(m_httpId, 0))
@@ -133,6 +206,7 @@ void Account::close()
 
 void Account::check(QByteArray cookie, bool restored)
 {
+    const bool alreadyChecking = m_phase == Phase::Reading;
     m_phase = Phase::Validating;
     m_restored = restored;
     m_candidate = std::move(cookie);
@@ -140,7 +214,7 @@ void Account::check(QByteArray cookie, bool restored)
                            m_candidate, true);
     if (!m_httpId)
         return finish(BiliAccountStatus::NetworkError);
-    if (!restored)
+    if (!restored && !alreadyChecking)
         publish(BiliAccountStatus::Checking);
 }
 
@@ -178,10 +252,15 @@ void Account::received(quint64 id, HttpOutcome outcome)
                   [this, name = std::move(name)](secrets::SecretError error) mutable {
         if (std::exchange(m_clearRequested, false))
             return remove(BiliAccountStatus::LoggedOut);
+        if (error != secrets::SecretError::None) {
+            m_storageKnown = false;
+            return finish(BiliAccountStatus::StorageError);
+        }
+        if (m_saveCanceled)
+            return rollbackCanceledSave();
         if (m_closing)
             return finish(BiliAccountStatus::LoggedOut);
-        if (error != secrets::SecretError::None)
-            return finish(BiliAccountStatus::StorageError);
+        m_storedCookie = m_candidate;
         activate(std::exchange(m_candidate, {}), std::move(name));
         if (std::exchange(m_clearRequested, false))
             return remove(BiliAccountStatus::LoggedOut);

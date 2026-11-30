@@ -9,6 +9,7 @@
 #include "application/playback/provider_router.h"
 #include "infrastructure/bilibili/bili_api.h"
 #include "infrastructure/bilibili/bili_account.h"
+#include "infrastructure/bilibili/bili_qr_login.h"
 #include "infrastructure/bilibili/bili_lyrics.h"
 #include "infrastructure/bilibili/bili_stream_resolver.h"
 #include "infrastructure/bootstrap/anonymous_bootstrap.h"
@@ -285,8 +286,34 @@ class BackendWorker final : public QObject
         }
     }
 
+    void biliQr(quint64 attempt, bool begin)
+    {
+        m_biliQrAttempt = 0;
+        if (m_biliQr)
+            m_biliQr->cancel();
+        if (m_biliAccount)
+            m_biliAccount->cancelSave();
+        if (!begin)
+            return;
+        if (!m_ready || m_closing || !m_biliQr || !m_biliAccount) {
+            emit biliQrDelivered({attempt, domain::BiliQrPhase::Failed, {},
+                                 domain::BiliQrError::Busy});
+            return;
+        }
+        if (m_biliAccount->busy()) {
+            emit biliQrDelivered({attempt, domain::BiliQrPhase::Failed, {},
+                                 domain::BiliQrError::Busy});
+            return;
+        }
+        m_biliQrAttempt = attempt;
+        m_biliQr->begin(attempt);
+    }
+
     void biliCookie(QByteArray cookie, bool clear)
     {
+        m_biliQrAttempt = 0;
+        if (m_biliQr)
+            m_biliQr->cancel();
         if (!m_ready || m_closing || !m_biliAccount) {
             emit biliAccountDelivered({domain::BiliAccountStatus::StorageError, {}});
             return;
@@ -479,6 +506,11 @@ class BackendWorker final : public QObject
         m_registrar.reset();
         m_playback.reset();
         m_providerRouter.reset();
+        if (m_biliQr) {
+            m_biliQr->cancel();
+            m_biliQr.reset();
+        }
+        m_biliQrAttempt = 0;
         if (m_biliAccount) {
             disconnect(m_biliAccount.get(), nullptr, this, nullptr);
             m_biliAccount->close();
@@ -513,6 +545,7 @@ class BackendWorker final : public QObject
     void playbackDelivered(cirrus::application::PlaybackDelivery delivery);
     void sourceDelivered(cirrus::domain::PlaybackSourceSelection selection);
     void biliAccountDelivered(cirrus::domain::BiliAccountState state);
+    void biliQrDelivered(cirrus::domain::BiliQrState state);
     void reportDelivered(cirrus::application::ListeningReportDelivery delivery);
     void collectionDelivered(cirrus::application::CollectionDelivery delivery);
     void commentWriteDelivered(cirrus::application::CommentWriteDelivery delivery);
@@ -712,6 +745,49 @@ class BackendWorker final : public QObject
                            : std::make_unique<bilibili::Account>(*m_store);
         connect(m_biliAccount.get(), &bilibili::Account::changed, this,
                 &BackendWorker::biliAccountDelivered);
+        m_biliQr = m_factories.biliQrHttp
+                       ? std::make_unique<bilibili::QrLogin>(m_factories.biliQrHttp())
+                       : std::make_unique<bilibili::QrLogin>();
+        connect(m_biliQr.get(), &bilibili::QrLogin::changed, this,
+                [this](domain::BiliQrState state) {
+                    if (state.attempt == m_biliQrAttempt && !m_closing)
+                        emit biliQrDelivered(std::move(state));
+                });
+        connect(m_biliQr.get(), &bilibili::QrLogin::authorized, this,
+                [this](quint64 attempt, QByteArray cookie) {
+                    if (attempt != m_biliQrAttempt || m_closing)
+                        return;
+                    if (!m_biliAccount->save(std::move(cookie))) {
+                        m_biliQrAttempt = 0;
+                        emit biliQrDelivered({attempt, domain::BiliQrPhase::Failed, {},
+                                             domain::BiliQrError::Busy});
+                    }
+                });
+        connect(m_biliAccount.get(), &bilibili::Account::saveFinished, this,
+                [this](domain::BiliAccountStatus status) {
+                    const auto attempt = std::exchange(m_biliQrAttempt, 0);
+                    if (!attempt || m_closing)
+                        return;
+                    auto error = domain::BiliQrError::None;
+                    switch (status) {
+                    case domain::BiliAccountStatus::LoggedIn:
+                        break;
+                    case domain::BiliAccountStatus::StorageError:
+                        error = domain::BiliQrError::Storage;
+                        break;
+                    case domain::BiliAccountStatus::InvalidCookie:
+                    case domain::BiliAccountStatus::CredentialRejected:
+                        error = domain::BiliQrError::Rejected;
+                        break;
+                    default:
+                        error = domain::BiliQrError::Network;
+                        break;
+                    }
+                    emit biliQrDelivered({attempt,
+                        error == domain::BiliQrError::None ? domain::BiliQrPhase::SignedIn
+                                                          : domain::BiliQrPhase::Failed,
+                        {}, error});
+                });
         connect(m_biliAccount.get(), &bilibili::Account::cookieChanged, this, [this] {
             const auto epoch = ++*m_biliCredentialEpoch;
             const auto cookie = m_biliAccount->cookie();
@@ -912,6 +988,8 @@ class BackendWorker final : public QObject
     std::unique_ptr<bilibili::StreamResolver> m_biliResolver;
     std::unique_ptr<bilibili::Lyrics> m_biliLyrics;
     std::unique_ptr<bilibili::Account> m_biliAccount;
+    std::unique_ptr<bilibili::QrLogin> m_biliQr;
+    quint64 m_biliQrAttempt = 0;
     std::shared_ptr<std::atomic<quint64>> m_biliCredentialEpoch;
     QHash<quint64, MusicCommand> m_biliLyricRequests;
     QHash<quint64, domain::PlaybackSourceSelection> m_sourceSelections;
@@ -1038,6 +1116,15 @@ BackendRuntime::BackendRuntime(BackendConfig config, BackendFactories factories,
             &BackendFacade::deliverCollection, Qt::QueuedConnection);
     connect(m_facade, &BackendFacade::playbackRequested, worker, &BackendWorker::playback,
             Qt::QueuedConnection);
+    connect(this, &BackendRuntime::biliQrRequested, worker, &BackendWorker::biliQr,
+            Qt::QueuedConnection);
+    connect(worker, &BackendWorker::biliQrDelivered, this,
+            [this](domain::BiliQrState state) {
+                if (state.attempt != m_biliQrAttempt)
+                    return;
+                m_biliQrLogin = state;
+                emit biliQrChanged(std::move(state));
+            }, Qt::QueuedConnection);
     connect(this, &BackendRuntime::biliCookieRequested, worker, &BackendWorker::biliCookie,
             Qt::QueuedConnection);
     connect(worker, &BackendWorker::biliAccountDelivered, this,
@@ -1069,13 +1156,30 @@ BackendRuntime::BackendRuntime(BackendConfig config, BackendFactories factories,
     thread->start(); // idle event loop only; no IO until explicit facade.start()
 }
 
+void BackendRuntime::beginBiliQrLogin()
+{
+    const auto attempt = ++m_biliQrAttempt;
+    m_biliQrLogin = {attempt, domain::BiliQrPhase::Loading, {}};
+    emit biliQrChanged(m_biliQrLogin);
+    emit biliQrRequested(attempt, true);
+}
+
+void BackendRuntime::cancelBiliQrLogin()
+{
+    m_biliQrLogin = {++m_biliQrAttempt, domain::BiliQrPhase::Idle, {}};
+    emit biliQrChanged(m_biliQrLogin);
+    emit biliQrRequested(m_biliQrAttempt, false);
+}
+
 void BackendRuntime::saveBiliCookie(QByteArray cookie)
 {
+    cancelBiliQrLogin();
     emit biliCookieRequested(std::move(cookie), false);
 }
 
 void BackendRuntime::clearBiliCookie()
 {
+    cancelBiliQrLogin();
     emit biliCookieRequested({}, true);
 }
 
