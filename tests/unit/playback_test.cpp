@@ -268,7 +268,7 @@ class PlaybackTest : public QObject
         accepted.provider = SourceProvider::Bilibili;
         accepted.identity = StreamKey{"bili:original"};
         accepted.bili = BiliStreamMeta{"BV1Q541167Qg", "123", "30280", {}};
-        QVERIFY(player.start(first, {{"1"}, AudioQuality::Standard, true}));
+        QVERIFY(player.start(first, {{"1"}, AudioQuality::Standard, AudioQuality::Standard, true}));
         resolver.finish(0, accepted);
         emit backend.event({first, Kind::Ready});
         auto token = first;

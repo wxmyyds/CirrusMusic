@@ -197,7 +197,8 @@ class ProviderRouterTest : public QObject
         FakeResolver netease, bili;
         ProviderRouter router(netease, bili);
         QSignalSpy done(&router, &IStreamResolver::completed);
-        const auto id = router.resolve({}, {{QStringLiteral("s1")}, AudioQuality::Exhigh, true});
+        const auto id =
+            router.resolve({}, {{QStringLiteral("s1")}, AudioQuality::Exhigh, AudioQuality::Exhigh, true});
         netease.answer(1, {}, PlaybackFailure{PlaybackError::NeedPermission});
         QTRY_COMPARE(bili.m_queries.size(), 1);
         router.cancel(id);
@@ -212,7 +213,8 @@ class ProviderRouterTest : public QObject
         ProviderRouter router(netease, bili);
         QSignalSpy done(&router, &IStreamResolver::completed);
         const SessionToken original{QUuid::createUuid(), 1};
-        router.resolve(original, {{QStringLiteral("s1")}, AudioQuality::Exhigh, true});
+        router.resolve(original,
+                       {{QStringLiteral("s1")}, AudioQuality::Exhigh, AudioQuality::Exhigh, true});
         netease.answer(1, {}, PlaybackFailure{PlaybackError::NeedPermission});
         QTRY_COMPARE(done.count(), 1);
         QVERIFY(bili.m_queries.isEmpty());

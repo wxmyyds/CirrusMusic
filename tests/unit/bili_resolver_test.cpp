@@ -79,7 +79,7 @@ class BiliResolverTest : public QObject
         bilibili::StreamResolver resolver(catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
         const SessionToken token{QUuid::createUuid(), 1};
-        resolver.resolve(token, {{QStringLiteral("1")}, AudioQuality::Exhigh, true});
+        resolver.resolve(token, {{QStringLiteral("1")}, AudioQuality::Exhigh, AudioQuality::Exhigh, true});
         emit catalog.completed(1, token, details());
         QTRY_COMPARE(spy.count(), 1);
         const auto result = qvariant_cast<StreamResult>(spy.first().at(2));
@@ -193,7 +193,7 @@ class BiliResolverTest : public QObject
             catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
         const SessionToken context{QUuid::createUuid(), 1};
-        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, AudioQuality::Exhigh, true}));
         emit catalog.completed(1, context, details());
         QTRY_COMPARE(spy.count(), 1);
         const auto initial = qvariant_cast<StreamResult>(spy.first().at(2));
@@ -250,7 +250,7 @@ class BiliResolverTest : public QObject
             catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
         const SessionToken context{QUuid::createUuid(), 1};
-        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, AudioQuality::Exhigh, true}));
         emit catalog.completed(1, context, details());
         QTRY_COMPARE(spy.count(), 1);
         const auto result = qvariant_cast<StreamResult>(spy.first().at(2));
@@ -275,7 +275,7 @@ class BiliResolverTest : public QObject
             catalog, std::make_unique<bilibili::BiliApi>(std::move(manager)));
         QSignalSpy spy(&resolver, &IStreamResolver::completed);
         const SessionToken context{QUuid::createUuid(), 1};
-        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, true}));
+        QVERIFY(resolver.resolve(context, {{"1"}, AudioQuality::Exhigh, AudioQuality::Exhigh, true}));
         emit catalog.completed(1, context, details());
         QTRY_COMPARE(spy.count(), 1);
         const auto initial = qvariant_cast<StreamResult>(spy.first().at(2));
