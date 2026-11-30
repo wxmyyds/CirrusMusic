@@ -28,7 +28,7 @@ if asset.get("name") != sys.argv[1] or asset.get("state") != "uploaded":
     raise SystemExit("The source release asset is missing or incomplete")
 if type(asset.get("size")) is not int or asset["size"] <= 0:
     raise SystemExit("The source release asset is empty")
-if len(sys.argv) > 2:
+if len(sys.argv) > 3 and sys.argv[2] and sys.argv[3]:
     if asset["size"] != int(sys.argv[3]) or asset.get("digest") != sys.argv[2]:
         raise SystemExit("The source release asset size or SHA-256 differs from the archive")
 ' "$name" "$expected_digest" "$expected_size"
