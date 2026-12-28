@@ -37,7 +37,7 @@
 - 先定义验收条件，沿“输入 → 状态变更 → 后端结果 → 展示或产物”验证。修复缺陷要补能复现原问题的回归测试，按需覆盖失败、取消、乱序、重复回调和边界值。Qt Test 用例放在 `tests/unit/`，新增目标在 `tests/CMakeLists.txt` 注册。不得删测、放宽断言或跳过失败目标来换取通过。
 - 使用 `gh` 核对仓库、源码 SHA、运行编号和尝试次数，前台用 `gh run watch` 跟踪至结束，禁止后台监控或无人值守重试。检查各 job、失败步骤、注解和相关测试报告。取消、超时、未分配运行器、跳过或无报告均不得说成测试通过；区分基础设施故障和代码失败。重新推送后必须重新核对最新提交。
 - 原生生产包分别由 `linux-build.yml`、`windows-build.yml`、`macos-build.yml` 生成。打包成功不等于 CI 通过，CI 通过也不等于安装包或真机交互已验证。涉及打包、插件或运行依赖时，还须验证对应平台的实际产物、架构和依赖清单。
-- 发布只手动触发 `release.yml`，明确选择源码 `ref`，核对锁定的完整 SHA、根 `CMakeLists.txt` 版本、`vX.Y.Z` 标签和 `resources/CHANGELOG.md` 的唯一版本章节。仅验证时显式选择 `publish=false`；未经用户明确授权不得正式发布。不得绕过测试、产物清单和 SHA-256 校验，库源码归档与二进制 Release 分开发布。
+- 发布只手动触发 `release.yml`，在 Actions 的 **Use workflow from** 中选择源码分支、标签或提交，核对锁定的完整 SHA、根 `CMakeLists.txt` 版本、`vX.Y.Z` 标签和 `resources/CHANGELOG.md` 的唯一版本章节。仅验证时显式选择 `publish=false`；未经用户明确授权不得正式发布。不得绕过测试、产物清单和 SHA-256 校验，库源码归档与二进制 Release 分开发布。
 
 ## 5. 分支、提交与合并
 

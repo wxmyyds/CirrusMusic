@@ -29,7 +29,7 @@ Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging
 | `linux-build.yml` | 手动、可复用调用 | Arch、Debian、Fedora × x86_64、ARM64，按 `distribution` 和 `architecture` 选择目标；不查询 CI 状态。Release 通过 `needs: [check, ci]` 保证测试成功后再启动构建 |
 | `windows-build.yml` | 手动、可复用调用 | 按 `architecture` 选择 x86_64、ARM64 两个原生构建目标，各输出安装器 |
 | `macos-build.yml` | 手动、可复用调用 | 按 `architecture` 选择 ARM64、x86_64 两个原生构建目标，各输出 DMG |
-| `release.yml` | 手动选择 `ref`、`tag`、`publish` | 检查版本、Tag 和 Changelog 并固定源码提交 → CI 测试 → 并行构建三平台十个原生目标 → 汇合校验完整产物清单和 SHA-256 → 发布 |
+| `release.yml` | 手动选择 `Use workflow from`、`tag`、`publish` | 从 GitHub 选定的源码 ref 检查版本、Tag 和 Changelog 并固定源码提交 → CI 测试 → 并行构建三平台十个原生目标 → 汇合校验完整产物清单和 SHA-256 → 发布 |
 
 CI 分为 `linux-tests`、`windows-tests`、`macos-tests` 三个独立 job 定义，分别通过经校验的动态矩阵展开为 6、2、2 个原生任务。手动运行 `ci.yml` 时可用 `target` 选择 `all`、`linux`、`arch`、`debian`、`fedora`、`windows` 或 `macos`，并用 `architecture` 选择 `all`、`x86_64` 或 `arm64`；例如 `target=arch`、`architecture=x86_64` 只申请 Arch x86_64 原生 runner。分支 push 不受输入筛选，始终运行全部十个目标。
 
@@ -123,7 +123,7 @@ macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译
 ## 发布与整体验证
 
 1. 在待发布源码中更新版本，并重写 `resources/CHANGELOG.md`，仅保留这个版本的非空发布说明，不保留 Unreleased 或旧版本章节，然后提交并推送；来源必须包含本套构建工作流和脚本。
-2. 在 Actions 运行 **Release**，填写源码 `ref`、匹配的 `tag` 和 `publish`。`publish=false` 只构建和校验并上传 Actions artifact，不创建 Release。正式发布按 tag 串行；可复用的测试 CI 按发布运行隔离。
+2. 在 Actions 运行 **Release**，先在 **Use workflow from** 中选择待发布的源码分支、标签或提交，再填写匹配的 `tag` 和 `publish`。`publish=false` 只构建和校验并上传 Actions artifact，不创建 Release。正式发布按 tag 串行；可复用的测试 CI 按发布运行隔离。
 3. `check` 检查版本、Tag 和发布说明，并锁定完整源码 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
 4. 只读验证 job 精确核对十组平台 artifact，共十个二进制安装包；不接受遗漏、额外文件、空文件或重名。库源码 artifact 单独核对，不进入二进制清单。生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`。
 5. 正式发布 job 重验文件 SHA-256。新标签用选定 SHA 显式创建、不覆盖；如果标签已存在，必须指向该 SHA。在创建草稿、发布及公开 Release 的边界复查标签。标签 push 不自动触发 Release。

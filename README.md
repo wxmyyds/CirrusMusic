@@ -59,7 +59,7 @@
 
 Linux 构建包含 Arch、Debian、Fedora 的 ARM64 与 x86_64 六个原生发行版 job；Windows 和 macOS 各两个原生架构 job。`CI` 独立执行 Linux、Windows、macOS 测试，不生成安装包。
 
-发布使用 `Release` 工作流：指定源码 `ref` 和版本 `tag`，先检查版本、Tag 和 Changelog，并锁定完整源码提交；三平台 CI 测试全部通过后，再并行运行 Linux、Windows、macOS 的十个原生构建目标，全部成功后统一校验和发布。`publish=false` 可验证完整流程而不发行。细节见 [打包与发布](packaging/README.md)，代码结构见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+发布使用 `Release` 工作流：在 Actions 的 **Use workflow from** 中选择待发布的分支、标签或提交，再填写版本 `tag`；工作流会检查版本、Tag 和 Changelog，并锁定完整源码提交；三平台 CI 测试全部通过后，再并行运行 Linux、Windows、macOS 的十个原生构建目标，全部成功后统一校验和发布。`publish=false` 可验证完整流程而不发行。细节见 [打包与发布](packaging/README.md)，代码结构见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 构建软件包保留 1 天，测试报告保留 3 天，Release 来源清单和校验值保留 7 天。本项目不运行产物清理脚本，旧 Actions 产物由维护者按需手动删除。
 
