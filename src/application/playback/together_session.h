@@ -130,6 +130,13 @@ class TogetherSession : public QObject
         bool playing = false;
     };
 
+    struct PendingReplace {
+        domain::TogetherList list;
+        QList<domain::TogetherVersion> versions;
+        qint64 version; // our counter in this request
+        std::optional<domain::TogetherOutcome> outcome; // empty until the request completes
+    };
+
     struct InitialPlay {
         struct Restore {
             qint64 targetMs;
@@ -160,7 +167,9 @@ class TogetherSession : public QObject
     [[nodiscard]] bool supportedLocalPlayback() const;
     bool m_forceRoomReload = false;
 
-    void applyList(const domain::TogetherPlaylist& p, const domain::TogetherReportedPlay* play);
+    // A stale or deferred read must not apply its accompanying playback command either.
+    [[nodiscard]] bool applyList(const domain::TogetherPlaylist& p,
+                                 const domain::TogetherReportedPlay* play);
     void applyPlay(const domain::TogetherReportedPlay& c, bool force);
     bool rebuild(const QList<domain::SongId>& order, domain::TogetherPlayMode mode,
                  const domain::TogetherReportedPlay* play);
@@ -170,6 +179,7 @@ class TogetherSession : public QObject
     void queueChanged();
     void sendLocalPlay();
     void sendReplace();
+    void confirmReplace();
     bool sendPlay(domain::TogetherPlay p);
     bool seekPending();
 
@@ -205,26 +215,26 @@ class TogetherSession : public QObject
     bool m_connected = true;
     qint64 m_lastOk = 0;
 
-    // The room as last read (or as last sent by this client).
+    // Confirmed room state. An unacknowledged REPLACE must not advance its versions.
     QList<domain::SongId> m_display, m_random;
     domain::TogetherPlayMode m_mode = domain::TogetherPlayMode::OrderLoop;
     QList<domain::TogetherVersion> m_versions;
     qint64 m_serverSeq = -1;        // the newest command seen
     qint64 m_unplaced = -1;         // that one, while its song is not in the list
-    int m_replaceTries = 0;         // of a REPLACE that got no answer
-    qint64 m_replaceVersion = 0;    // this client's version in it
+    std::optional<PendingReplace> m_replace;
+    int m_replaceTries = 0;         // attempts for the same queue, including local refusals
     qint64 m_seq = 0;               // this client's clientSeq
     std::optional<qint64> m_offset; // service clock minus local clock
 
     QHash<quint64, Handler> m_pending;
-    quint64 m_polling = 0, m_statusing = 0, m_beating = 0, m_replacing = 0, m_leaving = 0;
+    quint64 m_polling = 0, m_statusing = 0, m_beating = 0, m_leaving = 0;
     qint64 m_beatSentAt = 0;
     bool m_rebuilding = false;
     std::optional<Expect> m_expect;
     std::optional<PendingSeek> m_seek;
     std::optional<InitialPlay> m_initialPlay;
     domain::PlaybackSnapshot m_local;
-    std::optional<domain::TogetherPlay> m_out, m_afterReplace;
+    std::optional<domain::TogetherPlay> m_out; // latest local command, waiting for its list
     QTimer m_pollTimer, m_statusTimer, m_beatTimer, m_reportTimer, m_replaceTimer, m_initialTimer,
         m_leaveTimer;
 };
