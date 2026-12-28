@@ -54,7 +54,8 @@ fork 不把 Bilibili 流伪装成网易云的内容资源：
 - Bilibili 是实际播放源时，不把该播放过程伪装成网易云音乐播放，不向网易云上报该 Bilibili 播放记录；这不等于完全关闭本地播放记录。
 - Bilibili 音源不加入网易云“一起听”会话；一起听和播客队列使用不支持辅助音源的边界。
 - 进入或恢复一起听会话时，会重新核对当前来源；发现不支持的来源则结束或阻止该会话，而不是继续使用错误的 provider。
-- 普通队列和私人 FM 的连续失败计数由统一策略处理；达到上限时停止并通知，观察到有效播放后清除连续失败状态。
+- 普通队列与私人 FM 共用连续 10 首失败后停止并通知的保护机制，不采用上游的 5 首上限。实际听到至少 1 秒音频后清除连续失败计数；短队列不会反复尝试同一首歌。
+- “自动跳过无法播放的歌曲”只控制普通队列。手动点歌时，音源路由结束后仍无权限属于歌曲本身不可播放；网络、限流或输出设备错误不会触发跳过。进入一起听时必须按网易云音源限制重新加载，随后房间列表变化可保留当前已受限的播放会话。
 
 相关实现位于 `src/application/playback/listening_reporter.*`、`src/application/playback/listening_session.*`、`src/application/playback/listening_fm.*`、`src/application/playback/together_session.*` 和 `ui/presentation/backend/backend_playback.*`。
 

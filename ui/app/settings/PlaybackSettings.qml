@@ -83,9 +83,21 @@ SettingsGroup {
         onSwitched: value => App.settings.normalizeVolume = value
     }
     SwitchSetting {
+        text: qsTr("自动跳过无法播放的歌曲")
+        supportingText: qsTr("接着播放队列里的下一首；连续 10 首都无法播放时停下")
+        value: App.settings.skipUnplayable
+        onSwitched: value => App.settings.skipUnplayable = value
+    }
+    SwitchSetting {
         text: qsTr("启动时继续播放")
         supportingText: qsTr("打开应用后接着播上次的歌")
         value: App.settings.resumeOnStart
         onSwitched: value => App.settings.resumeOnStart = value
+    }
+    SwitchSetting {
+        text: qsTr("播放时不锁屏、不熄屏")
+        supportingText: qsTr("正在播放时，系统不会因为闲置而锁屏或关闭屏幕")
+        value: App.settings.keepAwake
+        onSwitched: value => App.settings.keepAwake = value
     }
 }

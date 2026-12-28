@@ -9,12 +9,14 @@
 #include "diagnostics.h"
 #include "gpu_preference.h"
 #include "infrastructure/runtime/backend_runtime.h"
+#include "keep_awake.h"
 #include "library.h"
 #include "logging/log.h"
 #include "logging/logger.h"
 #include "memory.h"
 #include "notice.h"
 #include "now_playing_export.h"
+#include "player.h"
 #ifdef CIRRUS_UI_MPRIS
 #include "mpris.h"
 #endif
@@ -254,6 +256,24 @@ int main(int argc, char* argv[])
 #ifdef CIRRUS_UI_NOW_PLAYING
     cirrus::ui::NowPlaying nowPlaying(presentation->player());
 #endif
+
+    // No idle lock or screen-off while a song plays, if the user wants that.
+    cirrus::ui::KeepAwake keepAwake;
+    QObject::connect(&keepAwake, &cirrus::ui::KeepAwake::failed, presentation, [presentation] {
+        emit presentation->notice(cirrus::ui::noticed(
+            "keep_awake.unavailable",
+            QCoreApplication::translate("KeepAwake", "无法阻止锁屏和熄屏，当前桌面可能不支持")));
+    });
+    const auto updateKeepAwake = [presentation, &keepAwake] {
+        const int status = presentation->player()->status();
+        keepAwake.setWanted(presentation->settings()->keepAwake() &&
+                            (status == cirrus::ui::playback::Playing ||
+                             status == cirrus::ui::playback::Loading)); // between songs too
+    };
+    QObject::connect(presentation->player(), &cirrus::ui::Player::changed, &keepAwake,
+                     updateKeepAwake);
+    QObject::connect(presentation->settings(), &cirrus::ui::AppSettings::keepAwakeChanged,
+                     &keepAwake, updateKeepAwake);
 
     // --titlebar, then CIRRUS_TITLEBAR, then the user's setting, then the desktop default.
     namespace titlebar = cirrus::ui::titlebar;

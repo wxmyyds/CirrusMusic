@@ -74,6 +74,33 @@ CIRRUS_LOG_ENUM(PlaybackError, InvalidRequest, StaleContext, Canceled, Unavailab
                 UnsafeSource,
                 Expired, TooLarge, Storage, UnsupportedFormat, Decode, NoOutput)
 CIRRUS_LOG_ENUM(AudioQuality, Standard, Exhigh, Lossless, HiRes)
+// Whether the failure is the song's own, so another one may well play: not the connection's,
+// this machine's or a canceled load's.
+constexpr bool songUnplayable(PlaybackError error)
+{
+    switch (error) {
+    case PlaybackError::Unavailable:
+    case PlaybackError::NeedPermission: // No permitted source could serve this song.
+    case PlaybackError::InvalidResponse:
+    case PlaybackError::UnsafeSource:
+    case PlaybackError::Expired: // its address was refused, a fresh one too
+    case PlaybackError::TooLarge:
+    case PlaybackError::UnsupportedFormat:
+    case PlaybackError::Decode:
+        return true;
+    case PlaybackError::InvalidRequest:
+    case PlaybackError::StaleContext:
+    case PlaybackError::Canceled:
+    case PlaybackError::ProtocolKeyMissing:
+    case PlaybackError::Network:
+    case PlaybackError::Timeout:
+    case PlaybackError::RateLimited:
+    case PlaybackError::Storage:
+    case PlaybackError::NoOutput:
+        break;
+    }
+    return false;
+}
 struct PlaybackFailure {
     PlaybackError error{};
     std::optional<int> providerCode;

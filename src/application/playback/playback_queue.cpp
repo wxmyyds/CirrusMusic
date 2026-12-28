@@ -63,6 +63,41 @@ bool PlaybackQueue::replace(const QList<SongId>& songs, const QList<PlayOrigin>&
         m_state.entries[i].origin = origins.at(i);
     return true;
 }
+bool PlaybackQueue::replaceKeepingActive(const QList<SongId>& songs, qsizetype activeIndex,
+                                         QueueOrder order, QueueRepeat repeat)
+{
+    if (songs.isEmpty() || songs.size() > MaximumEntries || activeIndex < 0 ||
+        activeIndex >= songs.size() ||
+        (order != QueueOrder::Sequential && order != QueueOrder::Shuffle) ||
+        (repeat != QueueRepeat::Off && repeat != QueueRepeat::All && repeat != QueueRepeat::One))
+        return false;
+    const auto active = current();
+    if (!active || active->song != songs.at(activeIndex))
+        return false;
+    for (const auto& song : songs)
+        if (!validMusicId(song.value))
+            return false;
+    QList<QueueEntry> entries;
+    entries.reserve(songs.size());
+    for (qsizetype i = 0; i < songs.size(); ++i) {
+        if (i == activeIndex)
+            entries.append(*active);
+        else
+            entries.append({QUuid::createUuid(), songs.at(i), {}, {}, {}});
+    }
+    m_state.heartbeat.reset();
+    m_beforeInsertTail = {};
+    m_state.entries = std::move(entries);
+    m_state.active = active->id;
+    m_state.order = order;
+    m_state.repeat = repeat;
+    m_history.clear();
+    m_history.append(active->id);
+    m_historyCursor = 0;
+    m_insertTail = {};
+    reorder();
+    return true;
+}
 bool PlaybackQueue::append(const QList<SongId>& songs, bool playNext, const PlayOrigin& origin,
                            const QList<ProgramId>& programs)
 {

@@ -117,10 +117,13 @@ class AudioOutput final : public QObject
     void deviceChanged();
 
   private:
+    class SinkThread;
+
     void consume(QSpan<float> out);
     void devicesChanged();
 
     QMediaDevices* m_devices = nullptr;
+    std::unique_ptr<SinkThread> m_sinkThread; // where m_sink lives, see there
     std::unique_ptr<QAudioSink> m_sink;
     QAudioDevice m_device;
     int m_rate = 0;

@@ -42,6 +42,9 @@ Player::Player(PlaybackSource* source, AppSettings* settings, QObject* parent)
         transition();
         connect(m_settings, &AppSettings::trackTransitionChanged, this, transition);
         connect(m_settings, &AppSettings::crossfadeSecondsChanged, this, transition);
+        m_source->setSkipUnplayable(m_settings->skipUnplayable());
+        connect(m_settings, &AppSettings::skipUnplayableChanged, this,
+                [this] { m_source->setSkipUnplayable(m_settings->skipUnplayable()); });
     }
     update();
 }
@@ -130,6 +133,10 @@ void Player::update()
         emit notice(next.heartbeatFailed
                         ? noticed("player.heartbeat_failed", tr("心动歌曲加载失败"))
                         : noticed("player.heartbeat", tr("播放列表已替换为心动歌曲")));
+    if (next.skips > m_snapshot.skips)
+        emit notice(next.skipStopped
+                        ? noticed("player.skip_stopped", tr("接下来的歌也无法播放，已停止"))
+                        : noticed("player.skipped", tr("有歌曲无法播放，已自动跳过")));
     const bool moved = queueChanged || next.queueIndex != m_snapshot.queueIndex;
     m_snapshot = next;
     const SongInfo& current = m_snapshot.current;

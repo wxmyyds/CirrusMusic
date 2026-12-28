@@ -1,12 +1,16 @@
 #include "audio_output.h"
 #include "automix/mix.h"
 #include <QAudioSink>
+#include <QCoreApplication>
 #include <QMediaDevices>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <numbers>
+#include <semaphore>
+#include <utility>
 
 namespace cirrus::media
 {
@@ -91,7 +95,62 @@ void FadeTail::mix(float* data, qsizetype frames, float gain, bool limit)
     }
 }
 
-AudioOutput::AudioOutput(QObject* parent) : QObject(parent), m_devices(new QMediaDevices(this))
+// Runs what touches the sink, one call at a time, the caller waiting. On Linux in a thread
+// without an event loop: when the sink's device goes away, Qt's PipeWire backend (6.11.2)
+// posts "device removed" to the sink's thread, and handling it drops the sink's stream
+// while PipeWire still uses it. PipeWire's thread then frees the stream inside the stream's
+// own callback and crashes (#13). Unhandled, the stream stays until close(), which follows
+// from QMediaDevices' signal. Fixed in Qt after 6.11.2.
+class AudioOutput::SinkThread final
+#ifdef Q_OS_LINUX
+    : public QThread
+{
+  public:
+    SinkThread()
+    {
+        setObjectName(QStringLiteral("audio-sink")); // in the log
+        start();
+    }
+    ~SinkThread() override
+    {
+        call({});
+        wait();
+    }
+    void call(std::function<void()> work)
+    {
+        m_work = std::move(work);
+        m_wanted.release();
+        m_done.acquire();
+    }
+
+  protected:
+    void run() override
+    {
+        for (;;) {
+            m_wanted.acquire();
+            const auto work = std::exchange(m_work, {});
+            if (work)
+                work();
+            m_done.release();
+            if (!work)
+                return;
+        }
+    }
+
+  private:
+    std::function<void()> m_work; // handed over by the semaphores; empty: quit
+    std::binary_semaphore m_wanted{0}, m_done{0};
+};
+#else
+{
+  public:
+    void call(const std::function<void()>& work) { work(); }
+};
+#endif
+
+AudioOutput::AudioOutput(QObject* parent)
+    : QObject(parent), m_devices(new QMediaDevices(this)),
+      m_sinkThread(std::make_unique<SinkThread>())
 {
     connect(m_devices, &QMediaDevices::audioOutputsChanged, this, &AudioOutput::devicesChanged);
 }
@@ -118,18 +177,27 @@ bool AudioOutput::open()
     }
     m_rate = format.sampleRate();
     m_device = device;
-    m_sink = std::make_unique<QAudioSink>(device, format);
-    m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
-    m_sink->start([this](QSpan<float> out) { consume(out); });
+    m_sinkThread->call([&] {
+        m_sink = std::make_unique<QAudioSink>(device, format);
+        m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
+        m_sink->start([this](QSpan<float> out) { consume(out); });
+    });
     return true;
 }
 
 void AudioOutput::close()
 {
+    m_device = {}; // the same device coming back is a change then
     if (!m_sink)
         return;
-    m_sink->stop();
-    m_sink.reset();
+    m_sinkThread->call([this] {
+        m_sink->stop();
+        m_sink.reset();
+#ifdef Q_OS_LINUX
+        // What Qt posted to this thread meanwhile (later versions free the stream so).
+        QCoreApplication::sendPostedEvents();
+#endif
+    });
     m_tail.clear(); // no callback runs now
     m_fading.store(false, std::memory_order_relaxed);
 }
@@ -138,14 +206,22 @@ qint64 AudioOutput::latencyFrames() const { return m_sink ? m_sink->bufferFrameC
 
 void AudioOutput::suspend()
 {
-    if (m_sink && m_sink->state() == QtAudio::ActiveState)
-        m_sink->suspend();
+    if (!m_sink)
+        return;
+    m_sinkThread->call([this] {
+        if (m_sink->state() == QtAudio::ActiveState)
+            m_sink->suspend();
+    });
 }
 
 void AudioOutput::resume()
 {
-    if (m_sink && m_sink->state() == QtAudio::SuspendedState)
-        m_sink->resume();
+    if (!m_sink)
+        return;
+    m_sinkThread->call([this] {
+        if (m_sink->state() == QtAudio::SuspendedState)
+            m_sink->resume();
+    });
 }
 
 void AudioOutput::beginFlush(FlushTail tail)

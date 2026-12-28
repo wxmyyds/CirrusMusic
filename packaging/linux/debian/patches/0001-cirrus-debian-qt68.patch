@@ -6,6 +6,8 @@ Qt >= 6.10 baseline and the Windows/macOS/Fedora/Arch implementations remain.
 Use the existing mkdir(0700) primitive for missing parents, Qt 6.8 row-filter
 invalidation, byte/frame conversion and a bounded PCM push transport on an
 independent audio event thread. Preserve short writes and reset without drain.
+Qt68AudioSink already owns the event loop required by its push timer, so do
+not add the callback backend's event-loop-free SinkThread around it.
 Backport the two ListViews' mouse/touch/wheel policy without disabling touch.
 Do not relax existing path/owner/mode/link checks or change decoding.
 The build fails with an explicit removal request once Debian meets mainline's
@@ -27,57 +29,170 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/media/audio_output.cpp
 --- a/src/infrastructure/media/audio_output.cpp
 +++ b/src/infrastructure/media/audio_output.cpp
-@@ -1,6 +1,6 @@
+@@ -1,16 +1,12 @@
  #include "audio_output.h"
  #include "automix/mix.h"
 -#include <QAudioSink>
+-#include <QCoreApplication>
 +#include "qt68_audio_sink.h"
  #include <QMediaDevices>
  #include <QThread>
  #include <algorithm>
-@@ -118,10 +118,9 @@
+ #include <cmath>
+ #include <cstring>
+-#include <functional>
+ #include <numbers>
+-#include <semaphore>
+-#include <utility>
+
+ namespace cirrus::media
+ {
+@@ -95,62 +91,7 @@ void FadeTail::mix(float* data, qsizetype frames, float gain, bool limit)
+     }
+ }
+
+-// Runs what touches the sink, one call at a time, the caller waiting. On Linux in a thread
+-// without an event loop: when the sink's device goes away, Qt's PipeWire backend (6.11.2)
+-// posts "device removed" to the sink's thread, and handling it drops the sink's stream
+-// while PipeWire still uses it. PipeWire's thread then frees the stream inside the stream's
+-// own callback and crashes (#13). Unhandled, the stream stays until close(), which follows
+-// from QMediaDevices' signal. Fixed in Qt after 6.11.2.
+-class AudioOutput::SinkThread final
+-#ifdef Q_OS_LINUX
+-    : public QThread
+-{
+-  public:
+-    SinkThread()
+-    {
+-        setObjectName(QStringLiteral("audio-sink")); // in the log
+-        start();
+-    }
+-    ~SinkThread() override
+-    {
+-        call({});
+-        wait();
+-    }
+-    void call(std::function<void()> work)
+-    {
+-        m_work = std::move(work);
+-        m_wanted.release();
+-        m_done.acquire();
+-    }
+-
+-  protected:
+-    void run() override
+-    {
+-        for (;;) {
+-            m_wanted.acquire();
+-            const auto work = std::exchange(m_work, {});
+-            if (work)
+-                work();
+-            m_done.release();
+-            if (!work)
+-                return;
+-        }
+-    }
+-
+-  private:
+-    std::function<void()> m_work; // handed over by the semaphores; empty: quit
+-    std::binary_semaphore m_wanted{0}, m_done{0};
+-};
+-#else
+-{
+-  public:
+-    void call(const std::function<void()>& work) { work(); }
+-};
+-#endif
+-
+-AudioOutput::AudioOutput(QObject* parent)
+-    : QObject(parent), m_devices(new QMediaDevices(this)),
+-      m_sinkThread(std::make_unique<SinkThread>())
++AudioOutput::AudioOutput(QObject* parent) : QObject(parent), m_devices(new QMediaDevices(this))
+ {
+     connect(m_devices, &QMediaDevices::audioOutputsChanged, this, &AudioOutput::devicesChanged);
+ }
+@@ -177,12 +118,9 @@ bool AudioOutput::open()
      }
      m_rate = format.sampleRate();
      m_device = device;
--    m_sink = std::make_unique<QAudioSink>(device, format);
--    m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
--    m_sink->start([this](QSpan<float> out) { consume(out); });
+-    m_sinkThread->call([&] {
+-        m_sink = std::make_unique<QAudioSink>(device, format);
+-        m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
+-        m_sink->start([this](QSpan<float> out) { consume(out); });
+-    });
 -    return true;
 +    m_sink = std::make_unique<Qt68AudioSink>(
 +        device, format, m_rate / 50, [this](QSpan<float> out) { consume(out); }); // 20 ms
 +    return m_sink->state() != QtAudio::StoppedState;
  }
- 
+
  void AudioOutput::close()
-@@ -134,7 +133,7 @@
+@@ -190,38 +128,24 @@ void AudioOutput::close()
+     m_device = {}; // the same device coming back is a change then
+     if (!m_sink)
+         return;
+-    m_sinkThread->call([this] {
+-        m_sink->stop();
+-        m_sink.reset();
+-#ifdef Q_OS_LINUX
+-        // What Qt posted to this thread meanwhile (later versions free the stream so).
+-        QCoreApplication::sendPostedEvents();
+-#endif
+-    });
++    m_sink->stop();
++    m_sink.reset();
+     m_tail.clear(); // no callback runs now
      m_fading.store(false, std::memory_order_relaxed);
  }
- 
+
 -qint64 AudioOutput::latencyFrames() const { return m_sink ? m_sink->bufferFrameCount() : 0; }
 +qint64 AudioOutput::latencyFrames() const { return m_sink ? m_sink->bufferFrames() : 0; }
- 
+
  void AudioOutput::suspend()
  {
+-    if (!m_sink)
+-        return;
+-    m_sinkThread->call([this] {
+-        if (m_sink->state() == QtAudio::ActiveState)
+-            m_sink->suspend();
+-    });
++    if (m_sink && m_sink->state() == QtAudio::ActiveState)
++        m_sink->suspend();
+ }
+
+ void AudioOutput::resume()
+ {
+-    if (!m_sink)
+-        return;
+-    m_sinkThread->call([this] {
+-        if (m_sink->state() == QtAudio::SuspendedState)
+-            m_sink->resume();
+-    });
++    if (m_sink && m_sink->state() == QtAudio::SuspendedState)
++        m_sink->resume();
+ }
+
+ void AudioOutput::beginFlush(FlushTail tail)
 diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/audio_output.h
 --- a/src/infrastructure/media/audio_output.h
 +++ b/src/infrastructure/media/audio_output.h
 @@ -6,11 +6,11 @@
  #include <memory>
  #include <vector>
- 
+
 -class QAudioSink;
  class QMediaDevices;
- 
+
  namespace cirrus::media
  {
 +class Qt68AudioSink;
- 
+
  // Single-producer single-consumer ring of interleaved stereo float frames.
  class AudioRing final
-@@ -76,8 +76,8 @@
+@@ -76,8 +76,8 @@ class FadeTail final
      qsizetype m_length = 0, m_at = 0;
  };
- 
+
 -// The default output device through QAudioSink's real-time callback, which only copies
 -// out of the ring and applies short gain ramps (pause, seek) and the volume. Owner-thread
 +// The default output device through Qt 6.8's bounded QIODevice push transport,
@@ -85,10 +200,17 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
  // object; the ring and the flush handshake are for the producer thread.
  class AudioOutput final : public QObject
  {
-@@ -121,7 +121,7 @@
+@@ -117,14 +117,11 @@ class AudioOutput final : public QObject
+     void deviceChanged();
+
+   private:
+-    class SinkThread;
+-
+     void consume(QSpan<float> out);
      void devicesChanged();
- 
+
      QMediaDevices* m_devices = nullptr;
+-    std::unique_ptr<SinkThread> m_sinkThread; // where m_sink lives, see there
 -    std::unique_ptr<QAudioSink> m_sink;
 +    std::unique_ptr<Qt68AudioSink> m_sink;
      QAudioDevice m_device;
@@ -362,10 +484,10 @@ diff --git a/src/logging/logger.cpp b/src/logging/logger.cpp
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -480,3 +480,33 @@
- target_include_directories(tst_app_link PRIVATE ${PROJECT_SOURCE_DIR}/ui/presentation)
- target_link_libraries(tst_app_link PRIVATE Qt6::Test Qt6::Core)
- add_test(NAME app_link COMMAND tst_app_link)
+@@ -510,3 +510,33 @@
+     target_link_libraries(tst_keep_awake PRIVATE cirrus_logging Qt6::Test Qt6::DBus)
+     add_test(NAME keep_awake COMMAND tst_keep_awake)
+ endif()
 +
 +# Debian Qt 6.8 push transport is tested without needing an audio device.
 +qt_add_executable(tst_qt68_audio_push unit/qt68_audio_push_test.cpp)

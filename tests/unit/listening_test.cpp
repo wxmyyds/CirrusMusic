@@ -61,7 +61,8 @@ struct Harness {
                 ? std::optional<BiliStreamMeta>(BiliStreamMeta{"BV1testpage", "456", "30280", {}})
                 : std::nullopt});
     }
-    void publish(PlaybackState state, qint64 position = 0, std::optional<PreviewRange> preview = {})
+    void publish(PlaybackState state, qint64 position = 0, std::optional<PreviewRange> preview = {},
+                 PlaybackError error = PlaybackError::Unavailable)
     {
         const auto c = latestPlay();
         if (state != PlaybackState::Failed && state != PlaybackState::Resolving)
@@ -76,9 +77,10 @@ struct Harness {
         s.seekable = true;
         s.preview = preview;
         if (state == PlaybackState::Failed)
-            s.failure = PlaybackFailure{PlaybackError::Unavailable};
+            s.failure = PlaybackFailure{error};
         facade.deliverPlayback({c.generation, s});
     }
+    void fail(PlaybackError error) { publish(PlaybackState::Failed, 0, {}, error); }
     void deliverLyrics(const MusicCommand& c, SongLyrics lyrics)
     {
         facade.deliverMusic({c.id, c.generation, c.context, std::move(lyrics)});
@@ -568,6 +570,7 @@ class ListeningTest : public QObject
             songs.append({QString::number(i)});
         QVERIFY(h.player.replaceQueue(songs));
         QSignalSpy stopped(&h.player, &ListeningSession::failureStreakExceeded);
+        QSignalSpy skipped(&h.player, &ListeningSession::failureSkipped);
         for (int i = 1; i <= 10; ++i) {
             h.publish(PlaybackState::Ready);
             h.publish(PlaybackState::Failed);
@@ -577,6 +580,7 @@ class ListeningTest : public QObject
         }
         QTRY_COMPARE(stopped.size(), 1);
         QCOMPARE(h.plays(), 10);
+        QCOMPARE(skipped.size(), 9); // The stop has its own notice; don't announce it twice.
         QCOMPARE(h.player.playback().state, PlaybackState::Empty);
         QCOMPARE(h.player.queue().entries.size(), 12);
         QCoreApplication::processEvents();
@@ -715,6 +719,195 @@ class ListeningTest : public QObject
         QTRY_COMPARE(stopped.size(), 1);
         QCOMPARE(h.plays(), 19);
     }
+    void aPickedSongThatCannotPlayIsSkipped()
+    {
+        Harness h;
+        QSignalSpy skipped(&h.player, &ListeningSession::failureSkipped);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}, {"4"}}));
+        h.publish(PlaybackState::Failed);
+        h.publish(PlaybackState::Failed);
+        QTRY_COMPARE(h.plays(), 2);
+        QCOMPARE(h.player.playback().song.value, "2");
+        QCOMPARE(h.latestPlay().intent, TransportIntent::Play);
+        QCOMPARE(h.player.queue().entries.size(), 4); // skipped, not removed
+        QCOMPARE(skipped.size(), 1);
+        QCOMPARE(skipped.last()[0].toBool(), false);
+        // Picked from the queue, and with next().
+        h.publish(PlaybackState::Playing);
+        QVERIFY(h.player.select(h.player.queue().entries[2].id));
+        h.publish(PlaybackState::Failed);
+        QTRY_COMPARE(h.player.playback().song.value, "4");
+        QVERIFY(h.player.select(h.player.queue().entries[0].id));
+        h.publish(PlaybackState::Playing);
+        QVERIFY(h.player.next());
+        QCOMPARE(h.player.playback().song.value, "2");
+        h.publish(PlaybackState::Failed);
+        QTRY_COMPARE(h.player.playback().song.value, "3");
+    }
+    void skippingAfterAPickIsBounded()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}, {"4"}, {"5"}, {"6"}, {"7"}}));
+        QVERIFY(h.player.setModes(QueueOrder::Sequential, QueueRepeat::All));
+        QSignalSpy stopped(&h.player, &ListeningSession::advanceStopped);
+        QSignalSpy skipped(&h.player, &ListeningSession::failureSkipped);
+        for (int i = 1; i <= 7; ++i) {
+            QCOMPARE(h.latestPlay().query.song.value, QString::number(i));
+            h.publish(PlaybackState::Failed);
+            if (i < 7)
+                QTRY_COMPARE(h.plays(), i + 1);
+        }
+        QTRY_COMPARE(stopped.size(), 1);
+        QCOMPARE(stopped.last()[0].toBool(), true);
+        QCOMPARE(skipped.size(), 7); // Exhausted this queue before hitting the global limit.
+        QCOMPARE(skipped.last()[0].toBool(), true);
+        QCOMPARE(h.plays(), 7);
+        QCOMPARE(h.player.playback().state, PlaybackState::Failed);
+        // Played again by the user: a new run.
+        QVERIFY(h.player.resume());
+        h.publish(PlaybackState::Failed);
+        QTRY_COMPARE(h.player.playback().song.value, "1");
+        // A short queue is tried once around, the picked song not twice.
+        Harness small;
+        QVERIFY(small.player.replaceQueue({{"1"}, {"2"}}));
+        QVERIFY(small.player.setModes(QueueOrder::Sequential, QueueRepeat::All));
+        QSignalSpy smallStopped(&small.player, &ListeningSession::advanceStopped);
+        small.publish(PlaybackState::Failed);
+        QTRY_COMPARE(small.plays(), 2);
+        small.publish(PlaybackState::Failed);
+        QTRY_COMPARE(smallStopped.size(), 1);
+        QCOMPARE(small.plays(), 2);
+        // The last song of a queue without repeat, or its only one: nothing was skipped.
+        Harness last;
+        QSignalSpy lastSkipped(&last.player, &ListeningSession::failureSkipped);
+        QSignalSpy lastStopped(&last.player, &ListeningSession::advanceStopped);
+        QVERIFY(last.player.replaceQueue({{"1"}, {"2"}}, 1));
+        last.publish(PlaybackState::Failed);
+        QTRY_COMPARE(lastStopped.size(), 1);
+        QCOMPARE(last.plays(), 1);
+        QCOMPARE(lastSkipped.size(), 0);
+    }
+    void aPickStaysWhenTheFailureIsNotTheSongs_data()
+    {
+        QTest::addColumn<PlaybackError>("error");
+        QTest::addColumn<bool>("skips");
+        QTest::newRow("unavailable") << PlaybackError::Unavailable << true;
+        QTest::newRow("permission") << PlaybackError::NeedPermission << true;
+        QTest::newRow("invalid response") << PlaybackError::InvalidResponse << true;
+        QTest::newRow("format") << PlaybackError::UnsupportedFormat << true;
+        QTest::newRow("decode") << PlaybackError::Decode << true;
+        QTest::newRow("expired") << PlaybackError::Expired << true;
+        QTest::newRow("canceled") << PlaybackError::Canceled << false;
+        QTest::newRow("stale") << PlaybackError::StaleContext << false;
+        // No other song would play either.
+        QTest::newRow("network") << PlaybackError::Network << false;
+        QTest::newRow("timeout") << PlaybackError::Timeout << false;
+        QTest::newRow("rate limited") << PlaybackError::RateLimited << false;
+        QTest::newRow("no output") << PlaybackError::NoOutput << false;
+        QTest::newRow("storage") << PlaybackError::Storage << false;
+    }
+    void aPickStaysWhenTheFailureIsNotTheSongs()
+    {
+        QFETCH(PlaybackError, error);
+        QFETCH(bool, skips);
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}));
+        h.fail(error);
+        QTest::qWait(1);
+        QCOMPARE(h.plays(), skips ? 2 : 1);
+        QCOMPARE(h.player.playback().song.value, skips ? "2" : "1");
+    }
+    void songsReachedBySkippingAPickFollowItsRules()
+    {
+        // The network goes while skipping: it stays there, not four songs further on.
+        Harness offline;
+        QVERIFY(offline.player.replaceQueue({{"1"}, {"2"}, {"3"}}));
+        offline.publish(PlaybackState::Failed);
+        QTRY_COMPARE(offline.plays(), 2);
+        offline.fail(PlaybackError::Network);
+        QTest::qWait(1);
+        QCOMPARE(offline.plays(), 2);
+        QCOMPARE(offline.player.playback().song.value, "2");
+        // Paused while the next one loads.
+        Harness paused;
+        QVERIFY(paused.player.replaceQueue({{"1"}, {"2"}, {"3"}}));
+        paused.publish(PlaybackState::Failed);
+        QTRY_COMPARE(paused.plays(), 2);
+        QVERIFY(paused.player.pause());
+        paused.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(paused.plays(), 2);
+        // Once a song ended, any failure skips again, as do those after it.
+        Harness ended;
+        QVERIFY(ended.player.replaceQueue({{"1"}, {"2"}, {"3"}, {"4"}, {"5"}}));
+        ended.publish(PlaybackState::Failed);
+        QTRY_COMPARE(ended.plays(), 2);
+        ended.publish(PlaybackState::Ended);
+        QTRY_COMPARE(ended.plays(), 3);
+        ended.fail(PlaybackError::Network);
+        QTRY_COMPARE(ended.plays(), 4);
+        ended.fail(PlaybackError::Network);
+        QTRY_COMPARE(ended.player.playback().song.value, "5");
+    }
+    void userActionsKeepAFailedPick()
+    {
+        // Paused while it loads: nothing starts to play, or moves on, by itself.
+        Harness paused;
+        QVERIFY(paused.player.replaceQueue({{"1"}, {"2"}}));
+        QVERIFY(paused.player.pause());
+        paused.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(paused.plays(), 1);
+        // Another song picked, or stopped, right after the failure.
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}}));
+        h.publish(PlaybackState::Failed);
+        QVERIFY(h.player.select(h.player.queue().entries[2].id));
+        QTest::qWait(1);
+        QCOMPARE(h.plays(), 2);
+        QCOMPARE(h.player.playback().song.value, "3");
+        QVERIFY(h.player.select(h.player.queue().entries[0].id));
+        h.publish(PlaybackState::Failed);
+        QVERIFY(h.player.stop());
+        QTest::qWait(1);
+        QCOMPARE(h.plays(), 3);
+        // Going back: skipping on would return to where the user came from.
+        Harness back;
+        QVERIFY(back.player.replaceQueue({{"1"}, {"2"}}));
+        back.publish(PlaybackState::Playing);
+        QVERIFY(back.player.next());
+        back.publish(PlaybackState::Playing);
+        QVERIFY(back.player.previous());
+        QCOMPARE(back.player.playback().song.value, "1");
+        back.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(back.plays(), 3);
+        QVERIFY(back.player.select(back.player.queue().entries[0].id, false));
+        back.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(back.plays(), 4);
+    }
+    void skippingCanBeTurnedOff()
+    {
+        Harness h;
+        h.player.setSkipFailed(false);
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}}));
+        h.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(h.plays(), 1);
+        // Neither after a song that ended; the end itself still goes on.
+        QVERIFY(h.player.resume());
+        h.publish(PlaybackState::Ended);
+        QTRY_COMPARE(h.plays(), 3);
+        QCOMPARE(h.player.playback().song.value, "2");
+        h.publish(PlaybackState::Failed);
+        QTest::qWait(1);
+        QCOMPARE(h.plays(), 3);
+        h.player.setSkipFailed(true); // for the next failure
+        QVERIFY(h.player.resume());
+        h.publish(PlaybackState::Failed);
+        QTRY_COMPARE(h.player.playback().song.value, "3");
+    }
     void stopKeepsQueueAndCloseClearsIt()
     {
         Harness h;
@@ -787,6 +980,52 @@ class ListeningTest : public QObject
         QVERIFY(h.player.remove(id));
         QCOMPARE(h.player.playback().song.value, "9");
         QCOMPARE(h.player.queue().entries[0].song.value, "9");
+    }
+    void replaceQueueKeepingActivePreservesLoadAndUpdatesQueue()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}, {"3"}}, 1));
+        const auto activeId = h.player.queue().active;
+        h.publish(PlaybackState::Playing, 1800);
+        const int playLoads =
+            int(std::count_if(h.commands.cbegin(), h.commands.cend(),
+                              [](auto& c) { return c.action == PlaybackAction::Play; }));
+        QSignalSpy queueChanged(&h.player, &ListeningSession::queueChanged);
+        QSignalSpy playbackChanged(&h.player, &ListeningSession::playbackChanged);
+        // Rejects mismatched active song or out-of-range index without mutating the queue.
+        QVERIFY(!h.player.replaceQueueKeepingActive({{"1"}, {"2"}}, 0, QueueOrder::Sequential,
+                                                    QueueRepeat::All));
+        QVERIFY(!h.player.replaceQueueKeepingActive({{"2"}}, 1, QueueOrder::Sequential,
+                                                    QueueRepeat::All));
+        QCOMPARE(h.player.queue().entries.size(), 3);
+        // Adopts normalized/reordered list around song 2 without issuing a new Play load.
+        QVERIFY(h.player.replaceQueueKeepingActive({{"2"}, {"4"}, {"5"}}, 0, QueueOrder::Sequential,
+                                                   QueueRepeat::One));
+        QCOMPARE(h.player.queue().entries.size(), 3);
+        QCOMPARE(h.player.queue().active, activeId);
+        QCOMPARE(h.player.queue().entries.first().id, activeId);
+        QCOMPARE(h.player.queue().entries.first().song.value, "2");
+        QCOMPARE(h.player.queue().repeat, QueueRepeat::One);
+        QCOMPARE(queueChanged.size(), 1);
+        QCOMPARE(playbackChanged.size(), 0);
+        QCOMPARE(int(std::count_if(h.commands.cbegin(), h.commands.cend(),
+                                   [](auto& c) { return c.action == PlaybackAction::Play; })),
+                 playLoads);
+        // Rejects Ended or Failed active state so callers fall back to a fresh load.
+        h.publish(PlaybackState::Failed, 1800);
+        QVERIFY(!h.player.replaceQueueKeepingActive({{"2"}, {"4"}}, 0, QueueOrder::Sequential,
+                                                    QueueRepeat::All));
+    }
+    void replaceQueueKeepingActiveKeepsAProgram()
+    {
+        Harness h;
+        QVERIFY(h.player.replaceQueue({{"1"}, {"2"}}, 1, AudioQuality::Standard, {},
+                                      {{"501"}, {"502"}}));
+        h.publish(PlaybackState::Playing, 1800);
+        QVERIFY(h.player.replaceQueueKeepingActive({{"2"}, {"1"}}, 0, QueueOrder::Sequential,
+                                                   QueueRepeat::All));
+        QCOMPARE(h.player.queue().entries.first().program.value, "502");
+        QCOMPARE(h.player.queue().entries.first().id, h.player.queue().active);
     }
 };
 QTEST_GUILESS_MAIN(ListeningTest)
