@@ -333,6 +333,9 @@ class PlaybackSource
         Q_UNUSED(mode);
         Q_UNUSED(crossfadeSeconds);
     }
+    // Whether songs in the queue that can't play are skipped (AppSettings::skipUnplayable);
+    // the fake's all play.
+    virtual void setSkipUnplayable(bool on) { Q_UNUSED(on); }
     virtual void setOrder(playback::Order order) = 0;
     virtual void setRepeat(playback::Repeat repeat) = 0;
     // Endless recommendations for the signed-in account (mode PersonalFm).

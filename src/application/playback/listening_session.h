@@ -41,6 +41,11 @@ class ListeningSession final : public QObject
                       domain::AudioQuality quality = domain::AudioQuality::Standard,
                       const QList<domain::PlayOrigin>& origins = {},
                       const QList<domain::ProgramId>& programs = {});
+    // Replaces the queue around the active song at `activeIndex` with `order`/`repeat` while
+    // keeping the current load undisturbed (used when Listen Together adopts a normalized list
+    // containing the song already playing).
+    bool replaceQueueKeepingActive(const QList<domain::SongId>& songs, qsizetype activeIndex,
+                                   domain::QueueOrder order, domain::QueueRepeat repeat);
     // 心动模式 (docs/tasks/heartbeat-mode.md §7.3, PlaybackQueue::enterHeartbeat): the queue
     // becomes `mix`. `keepPlaying`: the active song stays first and goes on undisturbed;
     // else the mix's first plays. Queue mode only; leaving it is setModes().
@@ -64,7 +69,9 @@ class ListeningSession final : public QObject
     bool append(const QList<domain::SongId>& songs, bool playNext = false,
                 const domain::PlayOrigin& origin = {},
                 const QList<domain::ProgramId>& programs = {});
-    bool select(QUuid entry);
+    // `skipFailed` false: it stays when it can't play, whatever setSkipFailed() says (going
+    // back: skipping on would return to the song the user came from).
+    bool select(QUuid entry, bool skipFailed = true);
     bool remove(QUuid entry);
     // Moves an entry to place `to` of playOrder(); playback goes on.
     bool move(QUuid entry, qsizetype to);
@@ -79,6 +86,15 @@ class ListeningSession final : public QObject
     bool setVolume(float linear);
     bool setModes(domain::QueueOrder order, domain::QueueRepeat repeat);
     bool retryLyrics(domain::LoadToken expected);
+    // Queue mode: skip unplayable songs up to the shared consecutive failure limit.
+    // After a song that ended any failure skips; a song the user picked, and those
+    // reached by skipping it, only for a failure of its own (domain::songUnplayable) and
+    // while it was to play.
+    // Off: a failed song stays. A setting, not a user's command; from the next failure on.
+    void setSkipFailed(bool on) { m_skipFailed = on; }
+    // Listening together: a song picked here or by another member stays when it can't play,
+    // as skipping it would take it from everybody in the room.
+    void setInRoom(bool on) { m_inRoom = on; }
     bool setLyricOffset(qint64 offsetMs);
     void clearHistory();
     void finishHistoryForStorage(); // composition shutdown only; never changes playback
@@ -162,13 +178,21 @@ class ListeningSession final : public QObject
     void lyricOffsetChanged(qint64 offsetMs);
     void
     advanceStopped(bool failed); // false=end of queue; true=bounded failure/busy, no retry loop
+    // Queue mode: a song that can't play was skipped; `stopped`: after skipping some, the
+    // last one failed too and playback stays there (with advanceStopped(true)).
+    void failureSkipped(bool stopped);
+
   private:
+    // What a load's failure does in Queue mode (setSkipFailed()): it stays, is skipped when
+    // the song can't play, or is skipped whatever it is. Songs reached by skipping keep it.
+    enum class OnFailure { Stay, SkipUnplayable, SkipAny };
     bool begin(PlaybackQueue candidate, domain::TransportIntent intent,
-               domain::AudioQuality quality, bool automatic, bool fm = false);
+               domain::AudioQuality quality, bool automatic, bool fm = false,
+               OnFailure onFailure = OnFailure::SkipUnplayable);
     // Takes `candidate` as the queue playing m_backend.playback() (accepted load).
     void commit(PlaybackQueue candidate, domain::TransportIntent intent,
                 domain::AudioQuality quality, bool automatic, bool fm,
-                domain::SessionSnapshot sourceSession, quint64 revision);
+                domain::SessionSnapshot sourceSession, quint64 revision, OnFailure onFailure);
     // The next song is handed to the backend ahead of time so it follows without a gap
     // (docs/tasks/audio-engine.md §4.5); redone when the queue changes.
     void refreshPreload();
@@ -189,6 +213,8 @@ class ListeningSession final : public QObject
     bool acceptLoadCommand(quint64 id, quint64 revision);
     bool stopPlayback(bool keepFmQueue);
     void receive(domain::PlaybackSnapshot snapshot);
+    // Whether playback goes on after this load failed (setSkipFailed()).
+    [[nodiscard]] bool skipsFailure() const;
     void advance(bool naturalEnd);
     void reset();
     void cancelLyrics();
@@ -209,6 +235,7 @@ class ListeningSession final : public QObject
     domain::ListeningMode m_mode = domain::ListeningMode::Queue;
     std::optional<domain::Song> m_fmPending;
     quint64 m_fmScheduledRevision = 0;
+    static constexpr int FailureLimit = 10;
     int m_failureStreak = 0;
     qint64 m_lastObservedPlayedMs = 0;
     bool m_heard = false;
@@ -251,5 +278,7 @@ class ListeningSession final : public QObject
     std::optional<Preload> m_preload;
     bool m_preloadChecked = false; // refreshPreload() ran for this load
     bool m_starting = false, m_auto = false, m_terminalHandled = false;
+    bool m_skipFailed = true, m_inRoom = false;
+    OnFailure m_onFailure = OnFailure::SkipUnplayable; // this load's
 };
 } // namespace cirrus::application

@@ -10,6 +10,8 @@ qt_add_executable(appCirrusMusic
     app_icon.h
     gpu_preference.h
     gpu_preference.cpp
+    keep_awake.h
+    keep_awake.cpp
     memory.h
     memory.cpp
     single_instance.h
@@ -193,6 +195,8 @@ elseif(WIN32)
     target_compile_definitions(appCirrusMusic PRIVATE CIRRUS_UI_TASKBAR)
     target_link_libraries(appCirrusMusic PRIVATE ole32 uuid)
 elseif(APPLE)
+    # Holding off the idle lock and screen-off (keep_awake.cpp).
+    target_link_libraries(appCirrusMusic PRIVATE "-framework IOKit" "-framework CoreFoundation")
     # The bundle's icon (Finder, Dock), made from the committed PNGs (tools/ui/make_icon.py)
     # with the system's iconutil. There is no 1024 px PNG, so no icon_512x512@2x.
     set(cirrus_iconset "${CMAKE_CURRENT_BINARY_DIR}/cirrus.iconset")

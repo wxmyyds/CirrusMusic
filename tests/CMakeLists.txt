@@ -500,3 +500,13 @@ qt_add_executable(tst_app_link unit/app_link_test.cpp ${PROJECT_SOURCE_DIR}/ui/p
 target_include_directories(tst_app_link PRIVATE ${PROJECT_SOURCE_DIR}/ui/presentation)
 target_link_libraries(tst_app_link PRIVATE Qt6::Test Qt6::Core)
 add_test(NAME app_link COMMAND tst_app_link)
+
+# Holding off the idle lock and screen-off, against a fake service on the session bus.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    qt_add_executable(tst_keep_awake unit/keep_awake_test.cpp
+        ${PROJECT_SOURCE_DIR}/ui/app/keep_awake.h ${PROJECT_SOURCE_DIR}/ui/app/keep_awake.cpp)
+    target_include_directories(tst_keep_awake PRIVATE ${PROJECT_SOURCE_DIR}/ui/app)
+    target_link_libraries(tst_keep_awake PRIVATE cirrus_logging Qt6::Test Qt6::DBus)
+    add_test(NAME keep_awake COMMAND tst_keep_awake)
+endif()

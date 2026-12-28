@@ -225,8 +225,8 @@ bool sameState(const PlaybackSnapshot& a, const PlaybackSnapshot& b)
            a.canNext == b.canNext && a.canPrevious == b.canPrevious && a.mode == b.mode &&
            a.fmWaiting == b.fmWaiting && a.queue == b.queue && a.queueIndex == b.queueIndex &&
            a.heartbeat == b.heartbeat && a.heartbeatLoading == b.heartbeatLoading &&
-           a.heartbeatTries == b.heartbeatTries && a.currentPlaylist == b.currentPlaylist &&
-           a.recommended == b.recommended;
+           a.heartbeatTries == b.heartbeatTries && a.skips == b.skips &&
+           a.currentPlaylist == b.currentPlaylist && a.recommended == b.recommended;
 }
 
 std::optional<LyricTrack> trackOf(const domain::LyricTrack& track)
@@ -370,6 +370,11 @@ BackendPlayback::BackendPlayback(runtime::BackendRuntime& runtime, CatalogSource
         if (m_notice)
             m_notice(noticed("playback.failure_streak", tr("多首歌曲无法播放，已停止")));
     });
+    connect(m_session, &ListeningSession::failureSkipped, this, [this](bool stopped) {
+        ++m_skips;
+        m_skipStopped = stopped;
+        update();
+    });
     // A session change retires the queue and playback.
     connect(&runtime.facade(), &application::BackendFacade::sessionChanged, this,
             [this](const domain::SessionSnapshot&) {
@@ -503,6 +508,8 @@ void BackendPlayback::update()
     next.heartbeatLoading = m_heartbeatAsk.has_value();
     next.heartbeatTries = m_heartbeatTries;
     next.heartbeatFailed = m_heartbeatFailed;
+    next.skips = m_skips;
+    next.skipStopped = m_skipStopped;
 
     next.status = statusOf(play);
     if (next.status == playback::Empty && next.fmWaiting)
@@ -1199,7 +1206,7 @@ void BackendPlayback::previous()
     if (showingKept())
         replay(row);
     else if (const QUuid entry = entryAt(row); !entry.isNull())
-        session.select(entry);
+        session.select(entry, false); // one that can't play stays: skipping it leads back here
 }
 
 void BackendPlayback::seek(qint64 positionMs)
@@ -1533,6 +1540,12 @@ void BackendPlayback::setTransition(int mode, int crossfadeSeconds)
     m_transition = Transition{known ? TransitionMode(mode) : TransitionMode::Smart,
                               qint64(std::clamp(crossfadeSeconds, 1, 12)) * 1000};
     applyTransition();
+}
+
+void BackendPlayback::setSkipUnplayable(bool on)
+{
+    if (m_session)
+        m_session->setSkipFailed(on);
 }
 
 void BackendPlayback::setVolume(double volume)

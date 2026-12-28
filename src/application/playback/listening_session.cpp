@@ -194,7 +194,7 @@ void ListeningSession::reset()
         refreshCursors();
 }
 bool ListeningSession::begin(PlaybackQueue candidate, TransportIntent intent, AudioQuality quality,
-                             bool automatic, bool fm)
+                             bool automatic, bool fm, OnFailure onFailure)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto entry = candidate.current();
@@ -219,12 +219,13 @@ bool ListeningSession::begin(PlaybackQueue candidate, TransportIntent intent, Au
         log::warn(lcPlayback, "queue.begin_refused", {{"reason", "command"}, {"command", id}});
         return false;
     }
-    commit(std::move(candidate), intent, quality, automatic, fm, sourceSession, revision);
+    commit(std::move(candidate), intent, quality, automatic, fm, sourceSession, revision,
+           onFailure);
     return true;
 }
 void ListeningSession::commit(PlaybackQueue candidate, TransportIntent intent, AudioQuality quality,
                               bool automatic, bool fm, SessionSnapshot sourceSession,
-                              quint64 revision)
+                              quint64 revision, OnFailure onFailure)
 {
     const auto entry = candidate.current();
     m_preload.reset();
@@ -259,6 +260,7 @@ void ListeningSession::commit(PlaybackQueue candidate, TransportIntent intent, A
     m_quality = quality;
     m_intent = intent;
     m_auto = automatic;
+    m_onFailure = onFailure;
     m_terminalHandled = false;
     m_heard = false;
     m_lastObservedPlayedMs = 0;
@@ -312,6 +314,29 @@ bool ListeningSession::replaceQueue(const QList<SongId>& songs, qsizetype startI
         !candidate.select(candidate.snapshot().entries[startIndex].id))
         return false;
     return begin(std::move(candidate), TransportIntent::Play, quality, false);
+}
+bool ListeningSession::replaceQueueKeepingActive(const QList<SongId>& songs, qsizetype activeIndex,
+                                                 QueueOrder order, QueueRepeat repeat)
+{
+    log::info(lcPlayback, "queue.replace_keep", {{"count", songs.size()}, {"index", activeIndex}});
+    if (m_mode == ListeningMode::PersonalFm || !current() ||
+        (m_queueContext.isValid() && !queueContextMatches()))
+        return false;
+    const auto state = m_playback.state;
+    if (state == PlaybackState::Empty || state == PlaybackState::Ended ||
+        state == PlaybackState::Failed)
+        return false;
+    if (activeIndex < 0 || activeIndex >= songs.size() || m_playback.song != songs.at(activeIndex))
+        return false;
+    if (!m_queue.replaceKeepingActive(songs, activeIndex, order, repeat))
+        return false;
+    m_autoVisited.clear();
+    if (m_auto)
+        m_autoVisited.insert(m_queue.snapshot().active);
+    recordControlIntent();
+    refreshPreload();
+    emit queueChanged(m_queue.snapshot());
+    return true;
 }
 bool ListeningSession::enterHeartbeat(const PlaylistId& playlist, const QList<QueueEntry>& mix,
                                       bool keepPlaying, AudioQuality quality,
@@ -379,7 +404,7 @@ bool ListeningSession::append(const QList<SongId>& songs, bool playNext, const P
     emit queueChanged(m_queue.snapshot());
     return true;
 }
-bool ListeningSession::select(QUuid entry)
+bool ListeningSession::select(QUuid entry, bool skipFailed)
 {
     log::info(lcPlayback, "queue.select", {"entry", entry});
     if (m_mode == ListeningMode::PersonalFm) // one of its songs so far
@@ -390,7 +415,7 @@ bool ListeningSession::select(QUuid entry)
     return candidate.select(entry) &&
            begin(std::move(candidate),
                  m_intent == TransportIntent::Pause ? m_intent : TransportIntent::Play, m_quality,
-                 false);
+                 false, false, skipFailed ? OnFailure::SkipUnplayable : OnFailure::Stay);
 }
 bool ListeningSession::next()
 {
@@ -446,7 +471,7 @@ bool ListeningSession::previous()
     return candidate.previous() &&
            begin(std::move(candidate),
                  m_intent == TransportIntent::Pause ? m_intent : TransportIntent::Play, m_quality,
-                 false);
+                 false, false, OnFailure::Stay); // as select(entry, false)
 }
 bool ListeningSession::remove(QUuid entry)
 {
@@ -865,7 +890,7 @@ void ListeningSession::receive(PlaybackSnapshot snapshot)
     if (terminal) {
         m_terminalHandled = true;
         if (!end) {
-            m_failureStreak = qMin(m_failureStreak + 1, 10);
+            m_failureStreak = qMin(m_failureStreak + 1, FailureLimit);
             m_autoVisited.insert(m_queue.snapshot().active);
         }
         if (m_lyricsState == LyricsState::Loading && !m_lyricSource)
@@ -895,10 +920,12 @@ void ListeningSession::receive(PlaybackSnapshot snapshot)
     }
     if (revision != m_revision || !terminal)
         return;
-    if (!end && m_failureStreak >= 10) {
+    if (!end && m_failureStreak >= FailureLimit) {
         QTimer::singleShot(0, this, [this, revision] { stopForFailures(revision); });
         return;
     }
+    if (!end && !skipsFailure())
+        return;
     QTimer::singleShot(0, this, [this, revision, end] {
         if (revision == m_revision && current()) {
             if (m_mode == ListeningMode::PersonalFm) {
@@ -912,7 +939,7 @@ void ListeningSession::receive(PlaybackSnapshot snapshot)
 }
 void ListeningSession::stopForFailures(quint64 revision)
 {
-    if (revision != m_revision || !current() || m_failureStreak < 10 ||
+    if (revision != m_revision || !current() || m_failureStreak < FailureLimit ||
         m_playback.state != PlaybackState::Failed)
         return;
     if (!stopPlayback(true)) {
@@ -984,7 +1011,8 @@ void ListeningSession::adoptAdvance()
     const auto revision = ++m_revision;
     m_history.finish(ListeningEnd::Ended); // the last song played to its end
     m_autoVisited.clear();                 // as advance() after a natural end
-    commit(std::move(preload.queue), m_intent, m_quality, true, fm, m_backend.snapshot(), revision);
+    commit(std::move(preload.queue), m_intent, m_quality, true, fm, m_backend.snapshot(), revision,
+           OnFailure::SkipAny);
     // Playing now, so taken from the supply: only after the commit, as the supply's
     // observers (this session too) see the new load. Unless its first changed meanwhile:
     // that one hasn't played.
@@ -996,21 +1024,42 @@ void ListeningSession::adoptAdvance()
             log::warn(lcPlayback, "fm.preload_mismatch");
     }
 }
+bool ListeningSession::skipsFailure() const
+{
+    if (m_mode == ListeningMode::PersonalFm)
+        return true; // FM uses its own supply and the shared consecutive failure limit.
+    if (!m_skipFailed || m_onFailure == OnFailure::Stay)
+        return false;
+    return m_onFailure == OnFailure::SkipAny ||
+           (!m_inRoom && m_intent == TransportIntent::Play && m_playback.failure &&
+            songUnplayable(m_playback.failure->error));
+}
 void ListeningSession::advance(bool naturalEnd)
 {
+    // receive() already counted the failed entry, including a manually picked song.
+    const bool failed = !naturalEnd;
     log::debug(lcPlayback, "queue.advance",
                {{"natural", naturalEnd}, {"skipped", m_autoVisited.size()}});
     if (naturalEnd)
         m_autoVisited.clear();
+    const auto giveUp = [this] {
+        const bool skipped = m_autoVisited.size() > 1;
+        emit advanceStopped(true);
+        if (skipped)
+            emit failureSkipped(true);
+    };
     const auto count = m_queue.snapshot().entries.size();
     if (m_autoVisited.size() >= count) {
-        emit advanceStopped(true);
+        giveUp();
         return;
     }
     auto candidate = m_queue;
     for (qsizetype i = 0; i < count; ++i) {
         if (!candidate.next(naturalEnd, !naturalEnd)) {
-            emit advanceStopped(!naturalEnd);
+            if (naturalEnd)
+                emit advanceStopped(false);
+            else
+                giveUp();
             return;
         }
         naturalEnd = false;
@@ -1018,10 +1067,12 @@ void ListeningSession::advance(bool naturalEnd)
             continue;
         if (!begin(std::move(candidate),
                    m_intent == TransportIntent::Pause ? m_intent : TransportIntent::Play, m_quality,
-                   true))
-            emit advanceStopped(true);
+                   true, false, failed ? m_onFailure : OnFailure::SkipAny))
+            giveUp();
+        else if (failed)
+            emit failureSkipped(false);
         return;
     }
-    emit advanceStopped(true);
+    giveUp();
 }
 } // namespace cirrus::application

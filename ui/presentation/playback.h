@@ -110,6 +110,10 @@ struct PlaybackSnapshot {
     bool heartbeatLoading = false;
     quint64 heartbeatTries = 0;
     bool heartbeatFailed = false;
+    // Songs skipped because they couldn't play, counted; `skipStopped`: the last count is
+    // for giving up instead, the songs after those skipped not playing either.
+    quint64 skips = 0;
+    bool skipStopped = false;
     // The playlist (its key) the current song was queued from, else empty.
     QString currentPlaylist;
     // Per row of `queue`: put in by the heartbeat mix (a recommended song).
