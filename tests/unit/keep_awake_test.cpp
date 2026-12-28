@@ -30,6 +30,7 @@ class KeepAwakeTest : public QObject
 {
     Q_OBJECT
     const QString kService = QStringLiteral("org.freedesktop.ScreenSaver");
+    const QString kPath = QStringLiteral("/org/freedesktop/ScreenSaver");
     std::unique_ptr<ScreenSaver> m_desktop;
 
     QDBusConnection bus() const { return QDBusConnection(QStringLiteral("desktop")); }
@@ -37,12 +38,18 @@ class KeepAwakeTest : public QObject
     {
         m_desktop = std::make_unique<ScreenSaver>();
         auto c = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "desktop");
-        QVERIFY(c.registerObject("/org/freedesktop/ScreenSaver", m_desktop.get(),
-                                 QDBusConnection::ExportAllSlots));
+        QVERIFY(c.registerObject(kPath, m_desktop.get(), QDBusConnection::ExportAllSlots));
         QVERIFY(c.registerService(kService));
     }
     void stopDesktop()
     {
+        if (!m_desktop)
+            return;
+        // disconnectFromBus can leave a connection alive while Qt still has references.
+        // Stop dispatching to the exported object before destroying the fake desktop.
+        auto c = bus();
+        c.unregisterService(kService);
+        c.unregisterObject(kPath);
         QDBusConnection::disconnectFromBus(QStringLiteral("desktop"));
         m_desktop.reset();
     }
@@ -86,6 +93,8 @@ class KeepAwakeTest : public QObject
         QTest::qWait(50);
         QCOMPARE(m_desktop->asked, 2);
         QCOMPARE(m_desktop->held.size(), 1);
+        awake.setWanted(false);
+        QTRY_COMPARE(m_desktop->held.size(), 0); // UnInhibit is sent without blocking
     }
     void releasedAtTheEnd()
     {
@@ -122,6 +131,8 @@ class KeepAwakeTest : public QObject
         QCOMPARE(failed.size(), 1);
         startDesktop(); // one appears later
         QTRY_COMPARE(m_desktop->held.size(), 1);
+        awake.setWanted(false);
+        QTRY_COMPARE(m_desktop->held.size(), 0);
     }
 };
 QTEST_GUILESS_MAIN(KeepAwakeTest)
