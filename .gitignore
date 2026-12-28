@@ -91,9 +91,8 @@ CMakeLists.txt.user*
 # Editor workspace settings are local-only.
 /.vscode/
 
-# The internal notes (a private repository, cloned here) and the agent notes in it.
+# Internal notes live in a private repository cloned here.
 /docs/
-/AGENTS.md
 
 # Native package outputs are build artifacts.
 /dist/
