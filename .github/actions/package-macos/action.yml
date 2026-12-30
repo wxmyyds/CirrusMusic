@@ -1,0 +1,31 @@
+name: Package native macOS DMG
+description: Build, verify and upload a DMG using the dependencies prepared by setup-macos
+
+runs:
+  using: composite
+  steps:
+    - name: Restore production compiler cache
+      id: compiler
+      uses: ./.github/actions/restore-macos-ccache
+      with:
+        scope: build
+
+    - name: Build and validate DMG
+      shell: bash
+      run: packaging/macos/build-package.sh "$CIRRUS_MACOS_ARCH" dist
+
+    - name: Save production compiler cache
+      if: always() && steps.compiler.outputs.save-key != ''
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ steps.compiler.outputs.save-key }}
+
+    - name: Upload native DMG
+      uses: actions/upload-artifact@v7
+      with:
+        name: cirrus-macos-${{ env.CIRRUS_MACOS_ARCH }}
+        retention-days: 1
+        overwrite: ${{ github.run_attempt > 1 }}
+        path: dist/Cirrus-*-macos-${{ env.CIRRUS_MACOS_ARCH }}.dmg
+        if-no-files-found: error

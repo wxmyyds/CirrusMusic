@@ -52,7 +52,7 @@ See the [differences from upstream](resources/UPSTREAM-DIFFERENCES.md) and [rele
 
 ## Building from source
 
-Use this fork's [GitHub Actions](https://github.com/wxmyyds/CirrusMusic/actions) to build packages. Choose the branch and source ref in **Linux build**, **Windows build** or **macOS build**, then download the artifact for your platform. The separate **CI** workflow runs tests without packaging.
+Use this fork's [GitHub Actions](https://github.com/wxmyyds/CirrusMusic/actions) to build packages. Choose the branch and source ref in **Linux build**, **Windows build** or **macOS build**, then download the artifact for your platform. Pushes and manual **CI** runs test without packaging. During **Release**, each Mac builds its DMG after passing its own tests, without waiting for a second runner.
 
 The builds target x86_64 and ARM64 on Arch Linux, Debian and Fedora, x64 and ARM64 on Windows, and Intel and Apple Silicon on macOS. Linux packages use distribution libraries. Windows builds produce installers only.
 

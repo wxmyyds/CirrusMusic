@@ -1,0 +1,32 @@
+name: Restore macOS compiler cache
+description: Select an isolated test or production ccache directory on the native runner
+inputs:
+  scope:
+    description: tests or build
+    required: true
+outputs:
+  save-key:
+    description: Key to save after compilation, empty on an exact hit
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Select compiler cache for the checked-out source
+      id: cache
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope }}
+      run: |
+        set -euo pipefail
+        [[ $SCOPE == tests || $SCOPE == build ]]
+        echo "CCACHE_DIR=$GITHUB_WORKSPACE/build-ccache-$SCOPE" >> "$GITHUB_ENV"
+        echo "prefix=ccache-macos15-$RUNNER_ARCH-$CIRRUS_MACOS_ARCH-target$MACOSX_DEPLOYMENT_TARGET-qt$QT_VERSION-$SCOPE-" >> "$GITHUB_OUTPUT"
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ steps.cache.outputs.prefix }}${{ steps.cache.outputs.sha }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}

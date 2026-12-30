@@ -29,11 +29,11 @@ Linux 通用编译、部署、桌面资源和依赖安装直接放在 `packaging
 | `linux-build.yml` | 手动、可复用调用 | Arch、Debian、Fedora × x86_64、ARM64，按 `distribution` 和 `architecture` 选择目标；不查询 CI 状态。Release 通过 `needs: [check, ci]` 保证测试成功后再启动构建 |
 | `windows-build.yml` | 手动、可复用调用 | 按 `architecture` 选择 x86_64、ARM64 两个原生构建目标，各输出安装器 |
 | `macos-build.yml` | 手动、可复用调用 | 按 `architecture` 选择 ARM64、x86_64 两个原生构建目标，各输出 DMG |
-| `release.yml` | 手动选择 `Use workflow from`、`tag`、`publish` | 从 GitHub 选定的源码 ref 检查版本、Tag 和 Changelog 并固定源码提交 → CI 测试 → 并行构建三平台十个原生目标 → 汇合校验完整产物清单和 SHA-256 → 发布 |
+| `release.yml` | 手动选择 `Use workflow from`、`tag`、`publish` | 检查版本、Tag 和 Changelog，固定源码提交 → 全矩阵测试，macOS 各架构测试通过后同机生成 DMG → 并行构建 Linux 和 Windows 包 → 校验完整产物清单和 SHA-256 → 按 `publish` 决定是否发布 |
 
 CI 分为 `linux-tests`、`windows-tests`、`macos-tests` 三个独立 job 定义，分别通过经校验的动态矩阵展开为 6、2、2 个原生任务。手动运行 `ci.yml` 时可用 `target` 选择 `all`、`linux`、`arch`、`debian`、`fedora`、`windows` 或 `macos`，并用 `architecture` 选择 `all`、`x86_64` 或 `arm64`；例如 `target=arch`、`architecture=x86_64` 只申请 Arch x86_64 原生 runner。分支 push 不受输入筛选，始终运行全部十个目标。
 
-生产构建继续按需手动运行，不随每次 push 自动启动。独立 Linux 构建仅校验发行版/架构选择并固定要构建的完整源码 SHA，不查询 CI 状态；Release 仍由自身工作流依赖关系保证 CI 全部通过后才启动构建。Linux 手动参数为 `distribution=all|arch|debian|fedora` 与 `architecture=all|x86_64|arm64`；Windows/macOS 工作流各以 `architecture=all|x86_64|arm64` 筛选。输入值经共享脚本校验，非法组合直接失败，不会静默生成空矩阵。
+生产构建继续按需手动运行，不随每次 push 自动启动。独立 Linux 构建仅校验发行版/架构选择并固定要构建的完整源码 SHA，不查询 CI 状态。Linux 手动参数为 `distribution=all|arch|debian|fedora` 与 `architecture=all|x86_64|arm64`；Windows/macOS 工作流各以 `architecture=all|x86_64|arm64` 筛选。输入值经共享脚本校验，非法组合直接失败，不会静默生成空矩阵。
 
 例如，在 Actions 手动选择工作流时选择相同字段；也可用 GitHub CLI：
 
@@ -118,13 +118,15 @@ Windows x86_64 使用 `windows-2022` 原生 MSVC，ARM64 使用 `windows-11-arm`
 
 Windows 安装器未作发行者签名。x64 目标为 Windows 10/11；ARM64 目标为 Windows 11 22H2 及更新版本。
 
-macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译并要求 macOS 15。`macdeployqt` 部署依赖，脚本按目标 CPU 检查全部 Mach-O、拒绝构建机路径，然后 ad-hoc 签名并验证，再生成含 `/Applications` 链接的 DMG。两种架构均为预览，未经 Apple 公证；云端检查不代替用户真机安装和桌面交互测试。
+macOS ARM64 使用 `macos-15`，x86_64 使用 `macos-15-intel`，均原生编译并要求 macOS 15。`setup-macos` 使用镜像自带的 CMake、Ninja、pkgconf、OpenSSL 3 和 zstd，校验库架构，不批量安装或升级 Homebrew 依赖。仅 Intel 的 FFmpeg 依赖缓存未命中时安装 NASM。两种架构均使用固定版本的官方通用 ccache，先用系统 `shasum` 校验 SHA-256，再检查 CPU 架构。
+
+独立构建与 Release 共用 `.github/actions/package-macos`。`macdeployqt` 部署依赖，脚本按目标 CPU 检查全部 Mach-O、拒绝构建机路径，然后 ad-hoc 签名并验证，再生成含 `/Applications` 链接的 DMG。两种架构均为预览，未经 Apple 公证；云端检查不代替用户真机安装和桌面交互测试。
 
 ## 发布与整体验证
 
 1. 在待发布源码中更新版本，并重写 `resources/CHANGELOG.md`，仅保留这个版本的非空发布说明，不保留 Unreleased 或旧版本章节，然后提交并推送；来源必须包含本套构建工作流和脚本。
 2. 在 Actions 运行 **Release**，先在 **Use workflow from** 中选择待发布的源码分支、标签或提交，再填写匹配的 `tag` 和 `publish`。`publish=false` 只构建和校验并上传 Actions artifact，不创建 Release。正式发布按 tag 串行；可复用的测试 CI 按发布运行隔离。
-3. `check` 检查版本、Tag 和发布说明，并锁定完整源码 SHA。CI 通过后才并行构建六个 Linux、两个 Windows 和两个 macOS 目标。
+3. `check` 检查版本、Tag 和发布说明，并锁定完整源码 SHA。Release 调用 `ci.yml` 时传入 `package_macos: true`。两台 Mac 各自完成测试和 QML 检查后，在原机复用依赖、切换到独立的生产构建目录和编译缓存，构建并上传对应 DMG。完整运行只需两次 Mac 分配。全矩阵测试与两个 DMG 均成功后，才并行构建六个 Linux、两个 Windows 目标。
 4. 只读验证 job 精确核对十组平台 artifact，共十个二进制安装包；不接受遗漏、额外文件、空文件或重名。库源码 artifact 单独核对，不进入二进制清单。生成 `BUILD-METADATA.json` 与 `SHA256SUMS.txt`。
 5. 正式发布 job 重验文件 SHA-256。新标签用选定 SHA 显式创建、不覆盖；如果标签已存在，必须指向该 SHA。在创建草稿、发布及公开 Release 的边界复查标签。标签 push 不自动触发 Release。
 6. 先把全部经验证文件上传到 GitHub Release 草稿，并核对 GitHub 返回的资产清单、上传状态、大小和 SHA-256；再发布或替换独立的 `v<版本>-sources` 库源码发布，最后公开 GitHub 草稿。若后续步骤失败，重跑发布 job 会从完整草稿恢复同一批字节，即使 Actions artifact 已过期；不会用重建的包覆盖草稿。若在上传草稿阶段中断，且草稿不完整，应核对并清理该未公开草稿后再重试。

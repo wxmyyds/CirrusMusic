@@ -1,4 +1,4 @@
-# Tests only. Production packages are built by the three *-build workflows.
+# Push and manual CI only test. Release also builds each DMG on its test runner.
 name: CI
 
 on:
@@ -21,6 +21,10 @@ on:
       ref:
         type: string
         default: ''
+      package_macos:
+        description: Build a DMG after each native macOS test suite succeeds
+        type: boolean
+        default: false
       concurrency_scope:
         type: string
         default: ''
@@ -261,7 +265,7 @@ jobs:
           if-no-files-found: warn
 
   macos-tests:
-    name: macOS tests (${{ matrix.arch }})
+    name: macOS tests${{ inputs.package_macos && ' + DMG' || '' }} (${{ matrix.arch }})
     needs: select-targets
     if: needs.select-targets.outputs.run_macos == 'true'
     strategy:
@@ -282,7 +286,12 @@ jobs:
         uses: ./.github/actions/setup-macos
         with:
           arch: ${{ matrix.arch }}
-          cache-scope: tests
+
+      - name: Restore test compiler cache
+        id: compiler
+        uses: ./.github/actions/restore-macos-ccache
+        with:
+          scope: tests
 
       - name: Configure test build
         run: |
@@ -313,12 +322,12 @@ jobs:
             --output-junit "$PWD/build/junit.xml")
           "${command[@]}"
 
-      - name: Save compiler cache
-        if: always() && env.CIRRUS_CCACHE_KEY != '' && env.CIRRUS_CCACHE_HIT != 'true'
+      - name: Save test compiler cache
+        if: always() && steps.compiler.outputs.save-key != ''
         uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ${{ env.CIRRUS_CCACHE_KEY }}
+          key: ${{ steps.compiler.outputs.save-key }}
 
       - name: Upload test reports
         if: always()
@@ -332,3 +341,7 @@ jobs:
             build/Testing/Temporary/LastTest.log
             build/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: warn
+
+      - name: Build, verify and upload release DMG
+        if: success() && inputs.package_macos
+        uses: ./.github/actions/package-macos

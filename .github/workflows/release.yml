@@ -1,5 +1,5 @@
-# Check the release metadata, then test the locked source SHA before starting
-# parallel native builds. Publish only after every build and asset check succeeds.
+# Test the locked SHA, reusing each native Mac for its DMG. Publish only after
+# all tests, builds and asset checks succeed.
 name: Release
 
 on:
@@ -86,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   ci:
-    name: Test release source
+    name: Test release source and build macOS packages
     needs: check
     uses: ./.github/workflows/ci.yml
     with:
@@ -94,6 +94,7 @@ jobs:
       target: all
       architecture: all
       concurrency_scope: release-${{ github.run_id }}
+      package_macos: true
 
   linux:
     name: Linux packages
@@ -112,17 +113,9 @@ jobs:
       ref: ${{ needs.check.outputs.commit }}
       architecture: all
 
-  macos:
-    name: macOS packages
-    needs: [check, ci]
-    uses: ./.github/workflows/macos-build.yml
-    with:
-      ref: ${{ needs.check.outputs.commit }}
-      architecture: all
-
   verify:
     name: Verify release assets (read only)
-    needs: [check, sources, linux, windows, macos]
+    needs: [check, sources, ci, linux, windows]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.check.outputs.version }}

@@ -5,10 +5,6 @@ inputs:
   arch:
     description: Native architecture (arm64 or x86_64)
     required: true
-  cache-scope:
-    description: Compiler-cache scope (production builds or CI tests)
-    required: false
-    default: build
 
 runs:
   using: composite
@@ -33,19 +29,27 @@ runs:
           echo "MACOSX_DEPLOYMENT_TARGET=15.0"
           echo "CIRRUS_MACOS_ARCH=$REQUESTED_ARCH"
           echo "DEPS=$GITHUB_WORKSPACE/build-deps"
-          echo "CCACHE_DIR=$GITHUB_WORKSPACE/build-ccache"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CCACHE_COMPILERCHECK=content"
           echo "CCACHE_NOHASHDIR=true"
           echo "CCACHE_MAXSIZE=1G"
         } >> "$GITHUB_ENV"
 
-    - name: Install native Homebrew tools
+    - name: Use runner tools and pinned universal ccache
       shell: bash
       run: |
         set -euo pipefail
-        # nasm is also required by the native x86_64 FFmpeg build.
-        brew install --quiet ninja pkgconf coreutils openssl@3 zstd ccache nasm
+        # On Intel, brew install upgrades preinstalled tools and can build LLVM for ccache.
+        cmake --version
+        ninja --version
+        source packaging/versions.sh
+        tools=$(mktemp -d "$RUNNER_TEMP/cirrus-tools.XXXXXX")
+        fetch "$CCACHE_DARWIN_URL" "$CCACHE_DARWIN_SHA256" "$tools/ccache.tar.gz"
+        launcher="$tools/ccache-$CCACHE_VERSION-darwin/ccache"
+        tar -xzf "$tools/ccache.tar.gz" -C "$tools" "ccache-$CCACHE_VERSION-darwin/ccache"
+        lipo "$launcher" -verify_arch "$CIRRUS_MACOS_ARCH"
+        "$launcher" --version
+        echo "CIRRUS_COMPILER_LAUNCHER=$launcher" >> "$GITHUB_ENV"
 
     - name: Set up pinned Qt
       uses: ./.github/actions/setup-qt
@@ -60,14 +64,15 @@ runs:
         openssl=$(brew --prefix openssl@3)
         zstd=$(brew --prefix zstd)
         pkg_config="$(brew --prefix pkgconf)/bin/pkg-config"
-        [[ -x "$pkg_config" ]]
-        command -v ccache
+        "$pkg_config" --version
+        for library in "$openssl/lib/libcrypto.3.dylib" "$zstd/lib/libzstd.1.dylib"; do
+          lipo "$library" -verify_arch "$CIRRUS_MACOS_ARCH"
+        done
         lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch "$CIRRUS_MACOS_ARCH"
         {
           echo "CIRRUS_CMAKE_PREFIX_PATH=$QT_ROOT_DIR;$DEPS;$openssl;$zstd"
           echo "CIRRUS_PKG_CONFIG_EXECUTABLE=$pkg_config"
           echo "CIRRUS_OPENSSL_ROOT=$openssl"
-          echo "CIRRUS_COMPILER_LAUNCHER=ccache"
           echo "PKG_CONFIG_PATH=$DEPS/lib/pkgconfig"
         } >> "$GITHUB_ENV"
 
@@ -78,26 +83,18 @@ runs:
         path: ${{ env.DEPS }}
         key: deps-macos15-${{ runner.arch }}-${{ inputs.arch }}-target${{ env.MACOSX_DEPLOYMENT_TARGET }}-qt${{ env.QT_VERSION }}-${{ hashFiles('packaging/*.sh', '.github/actions/setup-macos/action.yml', '.github/actions/setup-qt/action.yml') }}
 
-    - name: Restore native compiler output
-      id: compiler
-      uses: actions/cache/restore@v6
-      with:
-        path: ${{ env.CCACHE_DIR }}
-        key: ccache-macos15-${{ runner.arch }}-${{ inputs.arch }}-target${{ env.MACOSX_DEPLOYMENT_TARGET }}-qt${{ env.QT_VERSION }}-${{ inputs.cache-scope }}-${{ hashFiles('packaging/*.sh', '.github/actions/setup-macos/action.yml', '.github/actions/setup-qt/action.yml', '**/CMakeLists.txt', 'cmake/**') }}-${{ github.sha }}
-        restore-keys: |
-          ccache-macos15-${{ runner.arch }}-${{ inputs.arch }}-target${{ env.MACOSX_DEPLOYMENT_TARGET }}-qt${{ env.QT_VERSION }}-${{ inputs.cache-scope }}-
-
-    - name: Export compiler cache state
+    - name: Install assembler for a cold Intel FFmpeg build
+      if: inputs.arch == 'x86_64' && steps.deps.outputs.cache-hit != 'true'
       shell: bash
       env:
-        CACHE_PRIMARY_KEY: ${{ steps.compiler.outputs.cache-primary-key }}
-        CACHE_HIT: ${{ steps.compiler.outputs.cache-hit }}
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
       run: |
         set -euo pipefail
-        {
-          echo "CIRRUS_CCACHE_KEY=$CACHE_PRIMARY_KEY"
-          echo "CIRRUS_CCACHE_HIT=$CACHE_HIT"
-        } >> "$GITHUB_ENV"
+        brew install --quiet nasm
+        nasm -v
 
     - name: Build native FFmpeg and QtKeychain
       if: steps.deps.outputs.cache-hit != 'true'
