@@ -587,6 +587,7 @@ bool ListeningSession::pause()
     recordControlIntent();
     m_intent = TransportIntent::Pause;
     m_playback.intent = m_intent;
+    m_playback.spectrum = {}; // resume can arrive before the worker sees this pause
     emit playbackChanged(m_playback);
     return true;
 }

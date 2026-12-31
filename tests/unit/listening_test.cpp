@@ -521,6 +521,44 @@ class ListeningTest : public QObject
         QVERIFY(h.player.queue().entries.isEmpty());
         QVERIFY(!h.player.lyrics());
     }
+    void quickResumeNeverReplaysPrePauseSpectrum()
+    {
+        Harness h;
+        h.acknowledge = false;
+        QVERIFY(h.player.replaceQueue({{"1"}}));
+        h.publish(PlaybackState::Playing);
+        const auto load = h.latestPlay();
+        auto frame = h.player.playback();
+        frame.spectrum[2] = 200;
+        h.facade.deliverPlayback({load.generation, frame});
+        QCOMPARE(h.player.playback().spectrum[2], 200);
+        QVERIFY(h.player.pause());
+        const auto pause = h.commands.last().id;
+        QVERIFY(h.player.playback().spectrum == PlaybackSpectrum{});
+        QVERIFY(h.player.resume());
+        const auto resume = h.commands.last().id;
+        QVERIFY(h.player.playback().spectrum == PlaybackSpectrum{});
+
+        // A tick already posted to the UI still advances the clock, not the bars.
+        frame.positionMs = 100;
+        ++frame.positionRevision;
+        h.facade.deliverPlayback({load.generation, frame});
+        QCOMPARE(h.player.playback().positionMs, 100);
+        QVERIFY(h.player.playback().spectrum == PlaybackSpectrum{});
+        BackendEvent ack;
+        ack.kind = BackendEvent::Kind::Acknowledged;
+        ack.accepted = true;
+        ack.commandId = pause;
+        h.facade.deliver(ack);
+        h.facade.deliverPlayback({load.generation, frame});
+        QVERIFY(h.player.playback().spectrum == PlaybackSpectrum{});
+        ack.commandId = resume;
+        h.facade.deliver(ack);
+        frame.spectrum[2] = 91;
+        ++frame.positionRevision;
+        h.facade.deliverPlayback({load.generation, frame});
+        QCOMPARE(h.player.playback().spectrum[2], 91);
+    }
     void pauseIsPreservedAcrossNextAndRemoval()
     {
         Harness h;

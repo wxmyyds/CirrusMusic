@@ -376,11 +376,20 @@ FocusScope {
     // The bottom row: the view buttons on the right, the title on the left when it is
     // there. With the controls at the bottom it is a bar about the mini player's
     // height: the controls in the middle over the progress bar (§1.2).
-    readonly property real barHeight: 88
-    readonly property real bottomRowHeight: controlsAtBottom ? barHeight : 64
-    readonly property real rowCenter: height - bottomRowHeight / 2
+    // Reserve the strip even while paused. In a short window the cover can hit its
+    // minimum size; never draw through the controls below it.
+    readonly property real spectrumHeight: {
+        if (reduced)
+            return 0;
+        const floor = expressiveItem ? expressiveItem.minimumContentHeight
+                                     : view === 0 || wide ? contentTop + minCover + stackExtra : 0;
+        return Math.max(0, Math.min(64, Math.round(height * 0.08), height - floor - 8));
+    }
+    readonly property real rowBottom: height - spectrumHeight
+    readonly property real bottomRowHeight: controlsAtBottom ? 88 : 64
+    readonly property real rowCenter: rowBottom - bottomRowHeight / 2
     readonly property real contentTop: topHeight + 8
-    readonly property real contentBottom: height - bottomRowHeight - 8
+    readonly property real contentBottom: rowBottom - bottomRowHeight - 8
     readonly property real sideMargin: wide ? 48 : 24
     // Heights under the cover: header, progress, controls and the gaps between.
     readonly property real headerHeight: 64
@@ -403,6 +412,7 @@ FocusScope {
     readonly property real groupWidth: Math.min(width - 2 * sideMargin, 1800)
     readonly property real groupX: (width - groupWidth) / 2
     readonly property real leftWidth: groupWidth * 0.45
+    readonly property real minCover: 120
     // The largest cover (also its decode size).
     readonly property real maxCover: 720
     readonly property real minStackWidth: 360
@@ -413,7 +423,7 @@ FocusScope {
         if (view === 0 || (wide && view > 0)) {
             const columnW = view === 0 ? width : leftWidth;
             const columnX = view === 0 ? 0 : groupX;
-            const size = Math.max(120, Math.min(maxCover, height * (view === 0 ? 0.55 : 0.52),
+            const size = Math.max(minCover, Math.min(maxCover, height * (view === 0 ? 0.55 : 0.52),
                                                 columnW - (view === 0 ? 2 * sideMargin : sideMargin),
                                                 availH - stackExtra));
             const x = columnX + (columnW - size) / 2;
@@ -432,10 +442,10 @@ FocusScope {
                 header: headerAtBottom ? Qt.rect(sideMargin, rowCenter - 28,
                                                  Math.max(120, headerRight - sideMargin), 56)
                                        : Qt.rect(stackX, below, stackW, headerHeight),
-                progress: controlsAtBottom ? Qt.rect(barCenterX, height - 30, barCenterWidth, 20)
+                progress: controlsAtBottom ? Qt.rect(barCenterX, rowBottom - 30, barCenterWidth, 20)
                                            : Qt.rect(stackX, progressY, stackW, progressHeight),
                 controls: controlsAtBottom ? Qt.rect((width - Math.min(360, barCenterWidth)) / 2,
-                                                     height - barHeight + 6,
+                                                     rowBottom - bottomRowHeight + 6,
                                                      Math.min(360, barCenterWidth), 52)
                                            : Qt.rect(stackX, progressY + progressHeight + 8,
                                                      stackW, controlsHeight),
@@ -584,6 +594,18 @@ FocusScope {
             width: page.width
             height: page.height
 
+            // One spectrum behind both styles, independent of the cover and lyrics layout.
+            PlayerSpectrum {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: page.appWindow.cornerRadius
+                anchors.rightMargin: page.appWindow.cornerRadius
+                height: page.spectrumHeight
+                tint: colors.content
+                opacity: page.late
+            }
+
             // Pointer movement anywhere shows the controls again.
             HoverHandler {
                 onPointChanged: {
@@ -638,7 +660,7 @@ FocusScope {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: page.bottomRowHeight
+                height: page.bottomRowHeight + page.spectrumHeight
                 visible: !page.expressive
                 opacity: Theme.motion.segment(page.p, 0.55, 1)
 
@@ -680,6 +702,7 @@ FocusScope {
                 }
                 Icon {
                     anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -page.spectrumHeight / 2
                     visible: !page.controlsAtBottom && opacity > 0.01
                     opacity: 0.6 * bandHint.value
                     glyph: Symbols.expand_more
@@ -899,6 +922,7 @@ FocusScope {
             Loader {
                 id: expressiveLoader
                 anchors.fill: parent
+                anchors.bottomMargin: page.spectrumHeight
                 active: page.expressive
                 opacity: page.late
                 visible: opacity > 0
@@ -1023,7 +1047,7 @@ FocusScope {
 
     Item {
         anchors.fill: parent
-        anchors.bottomMargin: page.bottomRowHeight
+        anchors.bottomMargin: page.bottomRowHeight + page.spectrumHeight
         Snackbar {
             id: snackbar
             anchors.bottom: parent.bottom
@@ -1142,6 +1166,13 @@ FocusScope {
     PlaybackClock {
         id: clock
         active: page.visible
+    }
+    // Closing the page or hiding the window stops the audio tap, not just the animation.
+    Binding {
+        target: App.player
+        property: "spectrumEnabled"
+        value: page.opened && page.visible && page.spectrumHeight > 0 && page.appWindow.visible
+               && page.appWindow.visibility !== Window.Minimized
     }
     Binding {
         target: App.lyrics

@@ -17,6 +17,9 @@ class BackendFacadeTest : public QObject
     void musicResultCannotSurviveLogout();
     void playbackHasIntentAndSessionBarriers();
     void sourceSelectionDefersLyricsAndRejectsStaleLoads();
+    void spectrumFollowsLatestSubscriptionWhenBusy();
+    void spectrumAdmissionPreservesBiliPreloadRetirement();
+    void spectrumSurvivesSessionChangeDuringAdmission();
 };
 
 static void ready(BackendFacade& facade)
@@ -149,17 +152,29 @@ void BackendFacadeTest::playbackHasIntentAndSessionBarriers()
     old.token = first.token;
     old.song = {"1"};
     old.state = PlaybackState::Playing;
+    old.spectrum[0] = 80;
     facade.deliverPlayback({first.generation, old});
     QCOMPARE(facade.playback().song.value, "2");
+    QVERIFY(facade.playback().spectrum == PlaybackSpectrum{});
     PlaybackSnapshot current;
     current.token = second.token;
     current.song = {"2"};
     current.state = PlaybackState::Playing;
+    current.spectrum[1] = 115;
     facade.deliverPlayback({second.generation, current});
     QCOMPARE(facade.playback().state, PlaybackState::Playing);
+    facade.setPlaybackSpectrumEnabled(true);
+    QCOMPARE(commands.size(), 3);
+    const auto capture = qvariant_cast<PlaybackCommand>(commands.last().first());
+    QVERIFY(capture.id);
+    QCOMPARE(capture.action, PlaybackAction::Spectrum);
+    QVERIFY(capture.spectrumEnabled);
+    QCOMPARE(capture.token, second.token);
+    QCOMPARE(facade.playback().spectrum[1], 115);
     QVERIFY(facade.stopPlayback());
     facade.deliverPlayback({second.generation, current});
     QCOMPARE(facade.playback().state, PlaybackState::Empty);
+    QVERIFY(facade.playback().spectrum == PlaybackSpectrum{});
     QVERIFY(facade.signOut());
     facade.deliverPlayback({second.generation, current});
     QCOMPARE(facade.playback().state, PlaybackState::Empty);
@@ -167,6 +182,15 @@ void BackendFacadeTest::playbackHasIntentAndSessionBarriers()
     facade.close();
     facade.deliverPlayback({second.generation, current});
     QCOMPARE(facade.playback().state, PlaybackState::Empty);
+}
+
+static void acknowledge(BackendFacade& facade, quint64 id, bool accepted = true)
+{
+    BackendEvent event;
+    event.kind = BackendEvent::Kind::Acknowledged;
+    event.commandId = id;
+    event.accepted = accepted;
+    facade.deliver(event);
 }
 
 void BackendFacadeTest::sourceSelectionDefersLyricsAndRejectsStaleLoads()
@@ -215,6 +239,115 @@ void BackendFacadeTest::sourceSelectionDefersLyricsAndRejectsStaleLoads()
     QCOMPARE(completed.size(), 1);
     QCOMPARE(std::get<MusicFailure>(qvariant_cast<MusicResult>(completed.first().at(2))).error,
              MusicError::StaleContext);
+}
+
+void BackendFacadeTest::spectrumFollowsLatestSubscriptionWhenBusy()
+{
+    BackendFacade facade;
+    ready(facade);
+    BackendEvent session;
+    session.kind = BackendEvent::Kind::Session;
+    session.session = {{QUuid::createUuid(), 1}, SessionPhase::Guest, {}};
+    facade.deliver(session);
+    QSignalSpy commands(&facade, &BackendFacade::playbackRequested);
+    QList<quint64> pending;
+    for (int i = 0; i < 32; ++i) {
+        const auto id = facade.poll();
+        QVERIFY(id);
+        pending.append(id);
+    }
+    facade.setPlaybackSpectrumEnabled(true);
+    facade.setPlaybackSpectrumEnabled(false);
+    acknowledge(facade, pending.takeFirst());
+    QVERIFY(commands.isEmpty()); // opened and closed before admission
+    const auto last = facade.poll();
+    QVERIFY(last);
+    facade.setPlaybackSpectrumEnabled(true);
+    QVERIFY(commands.isEmpty());
+    acknowledge(facade, pending.takeFirst());
+    QCOMPARE(commands.size(), 1);
+    const auto start = qvariant_cast<PlaybackCommand>(commands.first().first());
+    QVERIFY(start.spectrumEnabled);
+    QCOMPARE(facade.poll(), 0ULL); // still bounded
+    facade.setPlaybackSpectrumEnabled(false);
+    acknowledge(facade, last);
+    QCOMPARE(commands.size(), 1); // only one subscription command in flight
+    acknowledge(facade, start.id);
+    QCOMPARE(commands.size(), 2);
+    const auto stop = qvariant_cast<PlaybackCommand>(commands.last().first());
+    QCOMPARE(stop.action, PlaybackAction::Spectrum);
+    QVERIFY(!stop.spectrumEnabled);
+    acknowledge(facade, start.id); // duplicate
+    acknowledge(facade, stop.id);
+    QCOMPARE(commands.size(), 2);
+}
+
+void BackendFacadeTest::spectrumAdmissionPreservesBiliPreloadRetirement()
+{
+    BackendFacade facade;
+    ready(facade);
+    BackendEvent session;
+    session.kind = BackendEvent::Kind::Session;
+    session.session = {{QUuid::createUuid(), 1}, SessionPhase::Guest, {}};
+    facade.deliver(session);
+    QSignalSpy commands(&facade, &BackendFacade::playbackRequested);
+    QSignalSpy retired(&facade, &BackendFacade::preloadRetired);
+    const auto playing = facade.playSong({"1"});
+    QVERIFY(playing);
+    facade.setAllowBiliSource(true);
+    const auto preload = facade.preloadSong({"2"});
+    QVERIFY(preload);
+    for (int i = 0; i < 29; ++i)
+        QVERIFY(facade.poll());
+    facade.setAllowBiliSource(false); // cancellation takes the last ordinary slot
+    QVERIFY(facade.retiringPreload());
+    QCOMPARE(commands.size(), 3);
+    const auto cancel = qvariant_cast<PlaybackCommand>(commands.last().first());
+    QCOMPARE(cancel.action, PlaybackAction::Preload);
+    facade.setPlaybackSpectrumEnabled(true);
+    QCOMPARE(commands.size(), 3);
+    acknowledge(facade, cancel.id);
+    QVERIFY(!facade.retiringPreload());
+    QCOMPARE(retired.size(), 1);
+    QCOMPARE(retired.first().first().toULongLong(), preload);
+    QCOMPARE(commands.size(), 4);
+    const auto capture = qvariant_cast<PlaybackCommand>(commands.last().first());
+    QCOMPARE(capture.action, PlaybackAction::Spectrum);
+    QCOMPARE(capture.token.generation, playing);
+    QVERIFY(capture.spectrumEnabled);
+}
+
+void BackendFacadeTest::spectrumSurvivesSessionChangeDuringAdmission()
+{
+    BackendFacade facade;
+    QSignalSpy commands(&facade, &BackendFacade::playbackRequested);
+    facade.setPlaybackSpectrumEnabled(true);
+    ready(facade);
+    QVERIFY(commands.isEmpty());
+    BackendEvent session;
+    session.kind = BackendEvent::Kind::Session;
+    session.session = {{QUuid::createUuid(), 1}, SessionPhase::Guest, {}};
+    facade.deliver(session);
+    QCOMPARE(commands.size(), 1);
+    const auto first = qvariant_cast<PlaybackCommand>(commands.first().first());
+    session.session = {{QUuid::createUuid(), 2}, SessionPhase::Guest, {}};
+    facade.deliver(session);
+    acknowledge(facade, first.id, false);
+    QCOMPARE(commands.size(), 2);
+    const auto next = qvariant_cast<PlaybackCommand>(commands.last().first());
+    QVERIFY(next.spectrumEnabled);
+    QCOMPARE(next.token.session, session.session.token);
+    acknowledge(facade, next.id, false);
+    const auto other = facade.poll();
+    QVERIFY(other);
+    acknowledge(facade, other);
+    QCOMPARE(commands.size(), 2); // no retry loop on rejection
+    session.session = {{QUuid::createUuid(), 3}, SessionPhase::Guest, {}};
+    facade.deliver(session);
+    QCOMPARE(commands.size(), 3);
+    facade.close();
+    facade.deliver(session);
+    QCOMPARE(commands.size(), 3);
 }
 
 QTEST_GUILESS_MAIN(BackendFacadeTest)

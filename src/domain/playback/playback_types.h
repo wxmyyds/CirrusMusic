@@ -4,6 +4,7 @@
 #include "domain/music/music_types.h"
 #include "logging/log.h"
 #include "media_source.h"
+#include <array>
 #include <utility>
 
 namespace cirrus::domain
@@ -141,6 +142,8 @@ struct ObservedPlayback {
     bool capped = false;
     friend bool operator==(const ObservedPlayback&, const ObservedPlayback&) = default;
 };
+// Low to high, 0 (silence) to 255 (full scale). Display only, not listening evidence.
+using PlaybackSpectrum = std::array<quint8, 24>;
 struct PlaybackSnapshot {
     LoadToken token;
     SongId song;
@@ -161,6 +164,7 @@ struct PlaybackSnapshot {
     std::optional<PlaybackFailure> failure;
     // Monotonic per-load observed progress. Absent means no instrumented backend evidence.
     std::optional<ObservedPlayback> observed;
+    PlaybackSpectrum spectrum{};
 };
 } // namespace cirrus::domain
 Q_DECLARE_METATYPE(cirrus::domain::PlaybackSourceSelection)
