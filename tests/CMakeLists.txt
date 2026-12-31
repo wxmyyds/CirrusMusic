@@ -175,6 +175,14 @@ target_compile_definitions(tst_audio_engine PRIVATE AUDIO_FIXTURES="${CMAKE_CURR
 add_test(NAME audio_engine COMMAND tst_audio_engine)
 set_tests_properties(audio_engine PROPERTIES TIMEOUT 120)
 
+# No audio device needed, including on Windows hosted runners.
+if(WIN32)
+    qt_add_executable(tst_windows_sink_recovery unit/windows_sink_recovery_test.cpp)
+    target_link_libraries(tst_windows_sink_recovery PRIVATE cirrus_media Qt6::Test)
+    add_test(NAME windows_sink_recovery COMMAND tst_windows_sink_recovery)
+    set_tests_properties(windows_sink_recovery PROPERTIES TIMEOUT 15)
+endif()
+
 qt_add_executable(tst_listening unit/listening_test.cpp)
 target_link_libraries(tst_listening PRIVATE cirrus_application Qt6::Test)
 add_test(NAME listening COMMAND tst_listening)
