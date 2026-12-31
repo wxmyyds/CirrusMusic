@@ -46,6 +46,9 @@ class Player : public QObject
     // Only a preview clip plays, starting this far into the song; -1 for the whole song.
     Q_PROPERTY(qint64 previewStartMs READ previewStartMs NOTIFY changed)
     Q_PROPERTY(double volume READ volume NOTIFY changed)
+    Q_PROPERTY(bool spectrumEnabled READ spectrumEnabled WRITE setSpectrumEnabled NOTIFY
+                   spectrumEnabledChanged)
+    Q_PROPERTY(QList<qreal> spectrum READ spectrum NOTIFY spectrumChanged)
     Q_PROPERTY(int order READ order NOTIFY changed)   // Playback.Order
     Q_PROPERTY(int repeat READ repeat NOTIFY changed) // Playback.Repeat
     Q_PROPERTY(bool canNext READ canNext NOTIFY changed)
@@ -101,6 +104,9 @@ class Player : public QObject
     [[nodiscard]] bool seekable() const { return m_snapshot.seekable; }
     [[nodiscard]] qint64 previewStartMs() const { return m_snapshot.previewStartMs; }
     [[nodiscard]] double volume() const { return m_snapshot.volume; }
+    [[nodiscard]] bool spectrumEnabled() const { return m_spectrumEnabled; }
+    void setSpectrumEnabled(bool enabled);
+    [[nodiscard]] QList<qreal> spectrum() const { return m_spectrum; }
     [[nodiscard]] int order() const { return m_snapshot.order; }
     [[nodiscard]] int repeat() const { return m_snapshot.repeat; }
     [[nodiscard]] bool canNext() const { return m_snapshot.canNext; }
@@ -166,6 +172,8 @@ class Player : public QObject
     void currentChanged();
     void biliAccountChanged();
     void biliQrChanged();
+    void spectrumEnabledChanged();
+    void spectrumChanged();
     void changed();
     void upcomingChanged();
     // A short message for a snackbar (only a preview clip plays).
@@ -184,6 +192,8 @@ class Player : public QObject
     PlaybackSource* m_source;
     AppSettings* m_settings;
     PlaybackSnapshot m_snapshot;
+    bool m_spectrumEnabled = false;
+    QList<qreal> m_spectrum;
     SongItem m_current;
     QString m_upcomingCoverKey;
     // The last song whose playing showed whether it is a preview, and whether it was.

@@ -37,6 +37,7 @@ class AudioEngine : public application::IPlaybackBackend
     void stop() override;
     void seek(qint64 positionMs) override;
     void setVolume(float linear) override;
+    void setSpectrumEnabled(bool on) override;
     void setNormalization(bool on) override;
     void setTransition(domain::TransitionMode mode, qint64 crossfadeMs) override;
     void preload(domain::MediaSource source, domain::LoadToken next) override;

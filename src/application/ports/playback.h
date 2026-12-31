@@ -27,6 +27,7 @@ struct PlaybackEvent {
         Ready,
         State,
         Position,
+        OutputIdle, // clear the display when output stops advancing, not a position update
         Duration,
         Seekable,
         Ended,
@@ -44,6 +45,7 @@ struct PlaybackEvent {
     domain::PlaybackFailure failure;
     std::optional<domain::ObservedPlayback> observed; // backend cumulative evidence, not position
     std::optional<float> volumeLinear;                // only actual application output feedback
+    domain::PlaybackSpectrum spectrum{};              // Position only
 };
 class IPlaybackBackend : public QObject
 {
@@ -57,6 +59,7 @@ class IPlaybackBackend : public QObject
     virtual void stop() = 0; // synchronous retirement of callbacks, no completion event
     virtual void seek(qint64 positionMs) = 0; // clip-local, not original-song coordinates
     virtual void setVolume(float linear) = 0;
+    virtual void setSpectrumEnabled(bool on) { Q_UNUSED(on); }
     // Volume normalization from the source's loudness (MediaSource::gainDb), for what
     // plays from now on.
     virtual void setNormalization(bool on) { Q_UNUSED(on); }

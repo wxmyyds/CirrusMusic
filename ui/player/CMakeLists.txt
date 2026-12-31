@@ -16,6 +16,7 @@ qt_add_qml_module(cirrus_ui_player
         PlayerPage.qml
         PlayerBackground.qml
         PlayerCover.qml
+        PlayerSpectrum.qml
         PlayerButton.qml
         PlayerProgress.qml
         PlayerControls.qml

@@ -845,6 +845,7 @@ void AudioEngine::tick()
     }
     if (serial != m_seekSerial) {
         m_seekSerial = serial;
+        m_output->resetSpectrum();
         m_meter.breakInterval();
         m_lastPosition = base;
         send({token, Kind::SeekConfirmed, {}, base});
@@ -865,7 +866,16 @@ void AudioEngine::tick()
     }
     if (!seeking && now != m_lastPosition) {
         m_lastPosition = now;
-        send({token, Kind::Position, {}, now});
+        PlaybackEvent position{token, Kind::Position, {}, now};
+        if (m_playing && m_output->spectrumEnabled())
+            position.spectrum = m_output->takeSpectrum();
+        send(position);
+        if (!m_active || token != m_token)
+            return;
+    } else if (m_playing && m_output->spectrumEnabled()) {
+        // Don't carry a pre-stall transient into the first advancing tick either.
+        m_output->resetSpectrum();
+        send({token, Kind::OutputIdle});
         if (!m_active || token != m_token)
             return;
     }
@@ -1012,6 +1022,7 @@ void AudioEngine::advance(qint64 durationMs, quint64 startFrame, qint64 baseMs)
     m_stream = std::move(m_next->stream); // the old one's download stops; it stays cached
     m_source = std::move(m_next->source);
     m_token = m_next->token;
+    m_output->resetSpectrum();
     // Its analysis so far (of its start, while that runs: then of all of it).
     cancelAnalysis(m_curReader, m_curJob);
     m_analysis = std::move(m_next->analysis);
@@ -1281,6 +1292,15 @@ void AudioEngine::setVocals(LoadToken token, const QList<VocalSpan>& spans)
     handPlanInputs();
 }
 
+void AudioEngine::setSpectrumEnabled(bool on)
+{
+    if (on == m_output->spectrumEnabled())
+        return;
+    m_output->setSpectrumEnabled(on);
+    if (!on && m_playing)
+        send({m_token, Kind::OutputIdle});
+}
+
 void AudioEngine::setVolume(float linear)
 {
     if (!std::isfinite(linear) || linear < 0 || linear > 1)
@@ -1307,6 +1327,12 @@ void AudioEngine::deviceChanged()
     }
     const qint64 at = position();
     stopProducer(FlushTail::None); // the device goes
+    if (m_output->spectrumEnabled()) {
+        const auto token = m_token;
+        send({token, Kind::OutputIdle});
+        if (!m_active || token != m_token)
+            return;
+    }
     if (!m_output->open()) {
         log::warn(lcMedia, "engine.no_output");
         return; // no device now; the next change (one appears) picks it up from here

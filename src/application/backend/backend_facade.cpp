@@ -121,7 +121,19 @@ void BackendFacade::deliver(BackendEvent event)
             }
             emit preloadRetired(retired);
         }
-        if (guard && pending)
+        if (!guard || !pending)
+            return;
+        if (event.commandId == m_spectrumBarrier)
+            m_spectrumBarrier = 0;
+        if (event.commandId == m_spectrum.command) {
+            m_spectrum.command = 0;
+            if (event.accepted) {
+                m_spectrum.applied = m_spectrum.sent;
+                m_spectrum.context = {};
+            }
+        }
+        flushSpectrum();
+        if (guard)
             emit acknowledged(event.commandId, event.accepted);
         return;
     }
@@ -167,7 +179,10 @@ void BackendFacade::deliver(BackendEvent event)
             invalidateTogether(domain::TogetherError::StaleContext);
         }
         m_snapshot = event.session;
+        const QPointer<BackendFacade> guard(this);
         emit sessionChanged(m_snapshot);
+        if (guard)
+            flushSpectrum();
         return;
     }
     if (event.session.token != m_snapshot.token)
@@ -811,6 +826,7 @@ void BackendFacade::invalidatePlayback()
     m_preloadSong = {};
     m_preloadAllowsBili = false;
     m_playbackSources.clear();
+    m_spectrumBarrier = 0;
     m_playback = {};
     // Deferred: account intent invalidation must not reenter submit before its command is emitted.
     const auto generation = m_playbackGeneration;
@@ -894,6 +910,25 @@ quint64 BackendFacade::setPlaybackVolume(float linear)
     c.action = PlaybackAction::Volume;
     c.volume = linear;
     return submitPlayback(c);
+}
+void BackendFacade::setPlaybackSpectrumEnabled(bool on)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    m_spectrum.wanted = on;
+    flushSpectrum();
+}
+void BackendFacade::flushSpectrum()
+{
+    // On rejection the command's context remains blocked until the session changes.
+    if (m_spectrum.command || m_spectrum.wanted == m_spectrum.applied ||
+        m_spectrum.context == m_snapshot.token)
+        return;
+    PlaybackCommand c;
+    c.action = PlaybackAction::Spectrum;
+    c.spectrumEnabled = m_spectrum.wanted;
+    // Admission records the command before emitting playbackRequested. If the mailbox
+    // is full, the next acknowledgement frees a slot and rechecks the latest intent.
+    submitPlayback(c);
 }
 quint64 BackendFacade::setPlaybackNormalization(bool on)
 {
@@ -984,7 +1019,17 @@ quint64 BackendFacade::submitPlayback(PlaybackCommand command, bool retire)
         m_preloadAllowsBili = command.query.allowBiliSource;
         command.next = {m_snapshot.token, command.id};
     }
+    if (command.action == PlaybackAction::Spectrum) {
+        m_spectrum.command = command.id;
+        m_spectrum.sent = command.spectrumEnabled;
+        m_spectrum.context = m_snapshot.token;
+    }
+    if (command.action == PlaybackAction::Pause || command.action == PlaybackAction::Resume) {
+        m_spectrumBarrier = command.id;
+        m_playback.spectrum = {};
+    }
     if (replacing) {
+        m_spectrumBarrier = 0;
         m_playbackGeneration = command.id;
         m_playback = {};
         m_playback.token = {m_snapshot.token, m_playbackGeneration};
@@ -1015,6 +1060,10 @@ void BackendFacade::deliverPlayback(PlaybackDelivery delivery)
     } else if (generation != m_playbackGeneration)
         return;
     m_playback = std::move(delivery.snapshot);
+    // The worker queues playback snapshots and acknowledgements in order. Position
+    // updates already in transit still count, but their pre-pause audio does not.
+    if (m_spectrumBarrier)
+        m_playback.spectrum = {};
     emit playbackChanged(m_playback);
 }
 

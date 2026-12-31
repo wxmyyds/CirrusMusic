@@ -22,6 +22,7 @@ class PlaybackCoordinator final : public QObject
     bool resume();
     bool seek(qint64 positionMs);
     void setVolume(float linear);
+    void setSpectrumEnabled(bool on);
     void setNormalization(bool on);
     void setTransition(domain::TransitionMode mode, qint64 crossfadeMs);
     void setVocals(domain::LoadToken token, const QList<domain::VocalSpan>& spans);

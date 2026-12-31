@@ -1,4 +1,5 @@
 #pragma once
+#include "audio_visualizer.h"
 #include <QAudioDevice>
 #include <QObject>
 #include <QSpan>
@@ -101,6 +102,10 @@ class AudioOutput final : public QObject
 
     void setPlaying(bool playing); // false fades out and then plays silence
     void setGain(float linear);
+    void setSpectrumEnabled(bool on);
+    [[nodiscard]] bool spectrumEnabled() const { return m_spectrumEnabled; }
+    void resetSpectrum();
+    [[nodiscard]] domain::PlaybackSpectrum takeSpectrum() { return m_visualizer->take(); }
     // Frames played out since the last endFlush(), and the device's own buffer.
     [[nodiscard]] quint64 consumed() const { return m_consumed.load(std::memory_order_relaxed); }
     [[nodiscard]] qint64 latencyFrames() const;
@@ -120,6 +125,7 @@ class AudioOutput final : public QObject
     class SinkThread;
 
     void consume(QSpan<float> out);
+    void mixOutput(QSpan<float> out);
     void devicesChanged();
 
     QMediaDevices* m_devices = nullptr;
@@ -128,6 +134,8 @@ class AudioOutput final : public QObject
     QAudioDevice m_device;
     int m_rate = 0;
     std::unique_ptr<AudioRing> m_ring;
+    std::unique_ptr<AudioVisualizer> m_visualizer;
+    bool m_spectrumEnabled = false;
     std::atomic<bool> m_playing{false};
     std::atomic<bool> m_flush{false};
     std::atomic<bool> m_flushSeen{false};

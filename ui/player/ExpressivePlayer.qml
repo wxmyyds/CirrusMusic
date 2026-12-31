@@ -51,7 +51,9 @@ Item {
     // The column's area (the left 46% beside lyrics, else the page), width and place.
     readonly property real area: split ? Math.round(width * 0.46) : width
     readonly property real columnWidth: Math.min(440, area - (split ? 64 : 48))
-    readonly property real coverSize: Math.round(Math.max(200, Math.min(columnWidth,
+    readonly property real minCover: 200
+    readonly property real minimumContentHeight: lyricsOnly ? 0 : contentTop + minCover + column.restHeight
+    readonly property real coverSize: Math.round(Math.max(minCover, Math.min(columnWidth,
                                           height - contentTop - 24 - column.restHeight)))
     readonly property real columnLeft: Math.round((area - columnWidth) / 2)
     readonly property real columnTop: Math.round(contentTop + Math.max(0, (height - contentTop - 24

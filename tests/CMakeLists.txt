@@ -155,7 +155,12 @@ target_compile_definitions(tst_audio_decoder PRIVATE AUDIO_FIXTURES="${CMAKE_CUR
 add_test(NAME audio_decoder COMMAND tst_audio_decoder)
 set_tests_properties(audio_decoder PROPERTIES TIMEOUT 60)
 
-# Plays on the default output at volume 0; skips itself without a device.
+# Synthetic stereo samples, no output device needed.
+qt_add_executable(tst_audio_visualizer unit/audio_visualizer_test.cpp)
+target_link_libraries(tst_audio_visualizer PRIVATE cirrus_media Qt6::Test)
+add_test(NAME audio_visualizer COMMAND tst_audio_visualizer)
+set_tests_properties(audio_visualizer PROPERTIES TIMEOUT 15)
+
 # Transitions between tracks: plans, gains, decks (docs/tasks/automix.md); no device.
 qt_add_executable(tst_automix unit/automix_test.cpp)
 target_link_libraries(tst_automix PRIVATE cirrus_media Qt6::Test)
@@ -163,6 +168,7 @@ target_compile_definitions(tst_automix PRIVATE AUDIO_FIXTURES="${CMAKE_CURRENT_S
 add_test(NAME automix COMMAND tst_automix)
 set_tests_properties(automix PROPERTIES TIMEOUT 30)
 
+# Plays on the default output at volume 0; skips itself without a device.
 qt_add_executable(tst_audio_engine unit/audio_engine_test.cpp)
 target_link_libraries(tst_audio_engine PRIVATE cirrus_media Qt6::Test)
 target_compile_definitions(tst_audio_engine PRIVATE AUDIO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/audio")

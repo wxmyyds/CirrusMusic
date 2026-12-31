@@ -104,6 +104,63 @@ class PlaybackTest : public QObject
         emit backend.event({token, Kind::State, PlaybackState::Paused});
         QCOMPARE(player.snapshot().state, PlaybackState::Paused);
     }
+    void outputLevelsBelongToTheCurrentPlayingLoad()
+    {
+        application::SessionCoordinator session;
+        test::FakeStreamResolver resolver;
+        test::FakePlaybackBackend backend;
+        application::PlaybackCoordinator player(session, resolver, backend);
+        const LoadToken first{session.snapshot().token, 1}, second{first.session, 2};
+        player.setSpectrumEnabled(true);
+        QVERIFY(player.start(first, {{"1"}}));
+        resolver.finish(0, source("1"));
+        emit backend.event({first, Kind::Ready});
+        emit backend.event({first, Kind::State, PlaybackState::Playing});
+        application::PlaybackEvent tick{first, Kind::Position, {}, 100};
+        tick.spectrum[4] = 210;
+        emit backend.event(tick);
+        QCOMPARE(player.snapshot().spectrum[4], 210);
+        const auto revision = player.snapshot().positionRevision;
+        emit backend.event({first, Kind::OutputIdle});
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        QCOMPARE(player.snapshot().positionRevision, revision);
+        QVERIFY(!player.snapshot().observed);
+
+        emit backend.event(tick);
+        QVERIFY(player.pause());
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        emit backend.event(tick); // the fade-out after the pause intent
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        emit backend.event({first, Kind::State, PlaybackState::Paused});
+        QVERIFY(player.resume());
+        emit backend.event({first, Kind::State, PlaybackState::Playing});
+        emit backend.event(tick);
+        QCOMPARE(player.snapshot().spectrum[4], 210);
+        emit backend.event({first, Kind::SeekConfirmed, {}, 1000});
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        emit backend.event(tick);
+        application::PlaybackEvent volume{first, Kind::Volume};
+        volume.volumeLinear = 0.f;
+        emit backend.event(volume);
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        emit backend.event(tick);
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        volume.volumeLinear = 0.5f;
+        emit backend.event(volume);
+
+        emit backend.event(tick);
+        QVERIFY(player.start(second, {{"2"}}));
+        resolver.finish(1, source("2"));
+        emit backend.event({second, Kind::Ready});
+        emit backend.event({second, Kind::State, PlaybackState::Playing});
+        emit backend.event(tick); // the previous load cannot repaint this one
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+        tick.token = second;
+        emit backend.event(tick);
+        QCOMPARE(player.snapshot().spectrum[4], 210);
+        emit backend.event({second, Kind::Ended});
+        QVERIFY(player.snapshot().spectrum == PlaybackSpectrum{});
+    }
     void outOfOrderSourcesAndRetiredMedia()
     {
         application::SessionCoordinator session;

@@ -111,10 +111,10 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
  {
      connect(m_devices, &QMediaDevices::audioOutputsChanged, this, &AudioOutput::devicesChanged);
  }
-@@ -177,12 +118,9 @@ bool AudioOutput::open()
-     }
-     m_rate = format.sampleRate();
+@@ -179,12 +120,9 @@ bool AudioOutput::open()
      m_device = device;
+     m_visualizer = std::make_unique<AudioVisualizer>(m_rate);
+     resetSpectrum();
 -    m_sinkThread->call([&] {
 -        m_sink = std::make_unique<QAudioSink>(device, format);
 -        m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
@@ -127,7 +127,7 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
  }
 
  void AudioOutput::close()
-@@ -190,38 +128,24 @@ void AudioOutput::close()
+@@ -192,38 +130,24 @@ void AudioOutput::close()
      m_device = {}; // the same device coming back is a change then
      if (!m_sink)
          return;
@@ -176,7 +176,7 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
 diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/audio_output.h
 --- a/src/infrastructure/media/audio_output.h
 +++ b/src/infrastructure/media/audio_output.h
-@@ -6,11 +6,11 @@
+@@ -7,11 +7,11 @@
  #include <memory>
  #include <vector>
 
@@ -189,7 +189,7 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
 
  // Single-producer single-consumer ring of interleaved stereo float frames.
  class AudioRing final
-@@ -76,8 +76,8 @@ class FadeTail final
+@@ -77,8 +77,8 @@ class FadeTail final
      qsizetype m_length = 0, m_at = 0;
  };
 
@@ -200,13 +200,14 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
  // object; the ring and the flush handshake are for the producer thread.
  class AudioOutput final : public QObject
  {
-@@ -117,14 +117,11 @@ class AudioOutput final : public QObject
+@@ -122,15 +122,12 @@ class AudioOutput final : public QObject
      void deviceChanged();
 
    private:
 -    class SinkThread;
 -
      void consume(QSpan<float> out);
+     void mixOutput(QSpan<float> out);
      void devicesChanged();
 
      QMediaDevices* m_devices = nullptr;
@@ -484,7 +485,7 @@ diff --git a/src/logging/logger.cpp b/src/logging/logger.cpp
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -510,3 +510,33 @@
+@@ -516,3 +516,33 @@
      target_link_libraries(tst_keep_awake PRIVATE cirrus_logging Qt6::Test Qt6::DBus)
      add_test(NAME keep_awake COMMAND tst_keep_awake)
  endif()

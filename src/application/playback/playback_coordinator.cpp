@@ -358,6 +358,7 @@ void PlaybackCoordinator::fail(PlaybackFailure failure)
                    {"code", failure.providerCode.value_or(0)},
                    {"state", m_snapshot.state},
                    {"ms", m_loadClock.elapsed()}});
+    m_snapshot.spectrum = {};
     m_snapshot.state = PlaybackState::Failed;
     m_snapshot.failure = failure;
     m_snapshot.seekable = false;
@@ -369,6 +370,7 @@ bool PlaybackCoordinator::pause()
     if (!current(m_snapshot.token))
         return false;
     m_snapshot.intent = TransportIntent::Pause;
+    m_snapshot.spectrum = {};
     // Keep actual state until media feedback; accepting Pause is only intent.
     const auto token = m_snapshot.token;
     emit changed(m_snapshot);
@@ -414,6 +416,7 @@ void PlaybackCoordinator::applyIntent()
         m_backend.pause();
 }
 void PlaybackCoordinator::setVolume(float linear) { m_backend.setVolume(linear); }
+void PlaybackCoordinator::setSpectrumEnabled(bool on) { m_backend.setSpectrumEnabled(on); }
 void PlaybackCoordinator::setNormalization(bool on) { m_backend.setNormalization(on); }
 
 void PlaybackCoordinator::setTransition(domain::TransitionMode mode, qint64 crossfadeMs)
@@ -492,6 +495,11 @@ void PlaybackCoordinator::receive(PlaybackEvent event)
             return;
         m_snapshot.observed = event.observed;
         break;
+    case Kind::OutputIdle:
+        if (m_snapshot.spectrum == PlaybackSpectrum{})
+            return;
+        m_snapshot.spectrum = {};
+        break;
     case Kind::SeekConfirmed:
     case Kind::Position:
         if (event.value < 0 || event.value > ObservedPlayback::MaximumMs)
@@ -505,6 +513,11 @@ void PlaybackCoordinator::receive(PlaybackEvent event)
         ++m_snapshot.positionRevision;
         if (event.kind == Kind::SeekConfirmed)
             ++m_snapshot.seekRevision;
+        if (event.kind == Kind::Position && m_snapshot.state == PlaybackState::Playing &&
+            m_snapshot.intent == TransportIntent::Play && m_snapshot.volumeLinear != 0.f)
+            m_snapshot.spectrum = event.spectrum;
+        else
+            m_snapshot.spectrum = {};
         m_snapshot.positionMs = event.value;
         if (m_snapshot.durationMs)
             m_snapshot.positionMs = qMin(m_snapshot.positionMs, *m_snapshot.durationMs);
@@ -514,6 +527,8 @@ void PlaybackCoordinator::receive(PlaybackEvent event)
             *event.volumeLinear > 1)
             return;
         m_snapshot.volumeLinear = event.volumeLinear;
+        if (*event.volumeLinear == 0)
+            m_snapshot.spectrum = {};
         break;
     case Kind::Duration:
         if (event.value <= 0 || event.value > 7LL * 24 * 60 * 60 * 1000)
@@ -530,6 +545,7 @@ void PlaybackCoordinator::receive(PlaybackEvent event)
     case Kind::SourceExpired:
         return; // handled above
     case Kind::Ended:
+        m_snapshot.spectrum = {};
         m_snapshot.state = PlaybackState::Ended;
         m_snapshot.seekable = false;
         retire(); // releases temporary media, repeated Ended is ignored
