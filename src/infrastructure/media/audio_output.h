@@ -3,6 +3,7 @@
 #include <QAudioDevice>
 #include <QObject>
 #include <QSpan>
+#include <QtAudio>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -77,6 +78,25 @@ class FadeTail final
     qsizetype m_length = 0, m_at = 0;
 };
 
+#ifdef Q_OS_WIN
+// A failed resume can leave the sink stopped. Never restart it on every engine tick.
+class WindowsSinkRecovery final
+{
+  public:
+    void onResume() { m_attempted = false; }
+    [[nodiscard]] bool takeRestart(QtAudio::State state, QtAudio::Error error)
+    {
+        if (m_attempted || state != QtAudio::StoppedState || error != QtAudio::IOError)
+            return false;
+        m_attempted = true;
+        return true;
+    }
+
+  private:
+    bool m_attempted = false;
+};
+#endif
+
 // The default output device through QAudioSink's real-time callback, which only copies
 // out of the ring and applies short gain ramps (pause, seek) and the volume. Owner-thread
 // object; the ring and the flush handshake are for the producer thread.
@@ -116,6 +136,9 @@ class AudioOutput final : public QObject
     [[nodiscard]] bool fading() const { return m_fading.load(std::memory_order_relaxed); }
     void suspend();
     void resume();
+#ifdef Q_OS_WIN
+    void recoverStoppedSink();
+#endif
 
   signals:
     // The default device changed or ours went away; the engine reopens and restarts.
@@ -124,6 +147,7 @@ class AudioOutput final : public QObject
   private:
     class SinkThread;
 
+    void startSink(const QAudioFormat& format);
     void consume(QSpan<float> out);
     void mixOutput(QSpan<float> out);
     void devicesChanged();
@@ -131,6 +155,9 @@ class AudioOutput final : public QObject
     QMediaDevices* m_devices = nullptr;
     std::unique_ptr<SinkThread> m_sinkThread; // where m_sink lives, see there
     std::unique_ptr<QAudioSink> m_sink;
+#ifdef Q_OS_WIN
+    WindowsSinkRecovery m_recovery;
+#endif
     QAudioDevice m_device;
     int m_rate = 0;
     std::unique_ptr<AudioRing> m_ring;

@@ -821,6 +821,10 @@ void AudioEngine::tick()
 {
     if (!m_active || !m_ready || m_ended || !m_producer)
         return;
+#ifdef Q_OS_WIN
+    if (m_playing)
+        m_output->recoverStoppedSink();
+#endif
     const auto token = m_token;
     qint64 base;
     quint64 serial;

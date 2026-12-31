@@ -1,5 +1,6 @@
 #include "audio_output.h"
 #include "automix/mix.h"
+#include "logging/log.h"
 #include <QAudioSink>
 #include <QCoreApplication>
 #include <QMediaDevices>
@@ -178,14 +179,35 @@ bool AudioOutput::open()
     m_rate = format.sampleRate();
     m_device = device;
     m_visualizer = std::make_unique<AudioVisualizer>(m_rate);
-    resetSpectrum();
+    startSink(format);
+    return true;
+}
+
+void AudioOutput::startSink(const QAudioFormat& format)
+{
+    resetSpectrum(); // a restarted sink must not publish samples from the previous one
     m_sinkThread->call([&] {
-        m_sink = std::make_unique<QAudioSink>(device, format);
+        m_sink = std::make_unique<QAudioSink>(m_device, format);
         m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
         m_sink->start([this](QSpan<float> out) { consume(out); });
     });
-    return true;
 }
+
+#ifdef Q_OS_WIN
+void AudioOutput::recoverStoppedSink()
+{
+    if (!m_sink || !m_recovery.takeRestart(m_sink->state(), m_sink->error()))
+        return;
+    const auto format = m_sink->format();
+    log::warn(lcMedia, "audio.sink_restart", {"err", m_sink->error()});
+    m_sink->stop();
+    m_sink.reset();
+    m_ramp = 0;
+    startSink(format);
+    log::info(lcMedia, "audio.sink_restarted",
+              {{"state", m_sink->state()}, {"err", m_sink->error()}});
+}
+#endif
 
 void AudioOutput::close()
 {
@@ -218,6 +240,9 @@ void AudioOutput::suspend()
 
 void AudioOutput::resume()
 {
+#ifdef Q_OS_WIN
+    m_recovery.onResume();
+#endif
     if (!m_sink)
         return;
     m_sinkThread->call([this] {

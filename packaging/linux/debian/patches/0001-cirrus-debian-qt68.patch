@@ -29,9 +29,10 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/media/audio_output.cpp
 --- a/src/infrastructure/media/audio_output.cpp
 +++ b/src/infrastructure/media/audio_output.cpp
-@@ -1,16 +1,12 @@
+@@ -1,17 +1,13 @@
  #include "audio_output.h"
  #include "automix/mix.h"
+ #include "logging/log.h"
 -#include <QAudioSink>
 -#include <QCoreApplication>
 +#include "qt68_audio_sink.h"
@@ -47,7 +48,7 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
 
  namespace cirrus::media
  {
-@@ -95,62 +91,7 @@ void FadeTail::mix(float* data, qsizetype frames, float gain, bool limit)
+@@ -96,62 +92,7 @@ void FadeTail::mix(float* data, qsizetype frames, float gain, bool limit)
      }
  }
 
@@ -111,23 +112,28 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
  {
      connect(m_devices, &QMediaDevices::audioOutputsChanged, this, &AudioOutput::devicesChanged);
  }
-@@ -179,12 +120,9 @@ bool AudioOutput::open()
+@@ -180,17 +121,14 @@ bool AudioOutput::open()
      m_device = device;
      m_visualizer = std::make_unique<AudioVisualizer>(m_rate);
-     resetSpectrum();
--    m_sinkThread->call([&] {
--        m_sink = std::make_unique<QAudioSink>(device, format);
--        m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
--        m_sink->start([this](QSpan<float> out) { consume(out); });
--    });
+     startSink(format);
 -    return true;
-+    m_sink = std::make_unique<Qt68AudioSink>(
-+        device, format, m_rate / 50, [this](QSpan<float> out) { consume(out); }); // 20 ms
 +    return m_sink->state() != QtAudio::StoppedState;
  }
 
- void AudioOutput::close()
-@@ -192,38 +130,24 @@ void AudioOutput::close()
+ void AudioOutput::startSink(const QAudioFormat& format)
+ {
+     resetSpectrum(); // a restarted sink must not publish samples from the previous one
+-    m_sinkThread->call([&] {
+-        m_sink = std::make_unique<QAudioSink>(m_device, format);
+-        m_sink->setBufferFrameCount(m_rate / 50); // 20 ms
+-        m_sink->start([this](QSpan<float> out) { consume(out); });
+-    });
++    m_sink = std::make_unique<Qt68AudioSink>(
++        m_device, format, m_rate / 50, [this](QSpan<float> out) { consume(out); }); // 20 ms
+ }
+
+ #ifdef Q_OS_WIN
+@@ -214,41 +152,27 @@ void AudioOutput::close()
      m_device = {}; // the same device coming back is a change then
      if (!m_sink)
          return;
@@ -162,6 +168,9 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
 
  void AudioOutput::resume()
  {
+ #ifdef Q_OS_WIN
+     m_recovery.onResume();
+ #endif
 -    if (!m_sink)
 -        return;
 -    m_sinkThread->call([this] {
@@ -176,7 +185,7 @@ diff --git a/src/infrastructure/media/audio_output.cpp b/src/infrastructure/medi
 diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/audio_output.h
 --- a/src/infrastructure/media/audio_output.h
 +++ b/src/infrastructure/media/audio_output.h
-@@ -7,11 +7,11 @@
+@@ -8,11 +8,11 @@
  #include <memory>
  #include <vector>
 
@@ -189,9 +198,9 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
 
  // Single-producer single-consumer ring of interleaved stereo float frames.
  class AudioRing final
-@@ -77,8 +77,8 @@ class FadeTail final
-     qsizetype m_length = 0, m_at = 0;
+@@ -97,8 +97,8 @@ class WindowsSinkRecovery final
  };
+ #endif
 
 -// The default output device through QAudioSink's real-time callback, which only copies
 -// out of the ring and applies short gain ramps (pause, seek) and the volume. Owner-thread
@@ -200,12 +209,13 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
  // object; the ring and the flush handshake are for the producer thread.
  class AudioOutput final : public QObject
  {
-@@ -122,15 +122,12 @@ class AudioOutput final : public QObject
+@@ -145,19 +145,16 @@ class AudioOutput final : public QObject
      void deviceChanged();
 
    private:
 -    class SinkThread;
 -
+     void startSink(const QAudioFormat& format);
      void consume(QSpan<float> out);
      void mixOutput(QSpan<float> out);
      void devicesChanged();
@@ -214,6 +224,9 @@ diff --git a/src/infrastructure/media/audio_output.h b/src/infrastructure/media/
 -    std::unique_ptr<SinkThread> m_sinkThread; // where m_sink lives, see there
 -    std::unique_ptr<QAudioSink> m_sink;
 +    std::unique_ptr<Qt68AudioSink> m_sink;
+ #ifdef Q_OS_WIN
+     WindowsSinkRecovery m_recovery;
+ #endif
      QAudioDevice m_device;
      int m_rate = 0;
      std::unique_ptr<AudioRing> m_ring;
@@ -485,7 +498,7 @@ diff --git a/src/logging/logger.cpp b/src/logging/logger.cpp
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -516,3 +516,33 @@
+@@ -524,3 +524,33 @@
      target_link_libraries(tst_keep_awake PRIVATE cirrus_logging Qt6::Test Qt6::DBus)
      add_test(NAME keep_awake COMMAND tst_keep_awake)
  endif()
