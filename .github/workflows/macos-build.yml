@@ -1,4 +1,4 @@
-# Production DMGs only. Root CI owns application builds, lint and tests.
+# Standalone DMGs. Release uses the same packaging action on its test runners.
 name: macOS build
 
 on:
@@ -17,7 +17,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: Source SHA supplied by the release workflow
+        description: Source ref or SHA (empty uses the workflow commit)
         type: string
         required: false
         default: ""
@@ -63,12 +63,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-target.outputs.matrix) }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "15.0"
-      JOBS: "4"
-    defaults:
-      run:
-        shell: bash
     steps:
       - name: Check out package source
         uses: actions/checkout@v7
@@ -81,23 +75,5 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
 
-      - name: Build and validate DMG
-        env:
-          PACKAGE_ARCH: ${{ matrix.arch }}
-        run: packaging/macos/build-package.sh "$PACKAGE_ARCH" "$QT_ROOT_DIR" "$DEPS" dist
-
-      - name: Save native compiler output
-        if: ${{ always() && env.CIRRUS_CCACHE_KEY != '' && env.CIRRUS_CCACHE_HIT != 'true' }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ env.CIRRUS_CCACHE_KEY }}
-
-      - name: Upload native DMG
-        uses: actions/upload-artifact@v7
-        with:
-          name: cirrus-macos-${{ matrix.arch }}
-          retention-days: 1
-          overwrite: ${{ github.run_attempt > 1 }}
-          path: dist/Cirrus-*-macos-${{ matrix.arch }}.dmg
-          if-no-files-found: error
+      - name: Build, verify and upload DMG
+        uses: ./.github/actions/package-macos

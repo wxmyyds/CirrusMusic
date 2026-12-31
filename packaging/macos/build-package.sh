@@ -2,15 +2,14 @@
 # Builds the macOS package (packaging/README.md): Cirrus.app with its own Qt and libraries,
 # ad-hoc signed, in a dmg next to a link to /Applications.
 #
-#   packaging/macos/build-package.sh <arm64|x86_64> <qt prefix> <deps prefix> <out dir>
+#   packaging/macos/build-package.sh <arm64|x86_64> <out dir>
 #
-# <deps prefix> holds FFmpeg and QtKeychain from packaging/; OpenSSL and zstd come
-# from Homebrew (openssl@3, zstd), so the package needs the macOS version Homebrew built them
-# for (macOS 15.0). Each package is built and checked on its matching native CPU.
+# Use the same native dependencies and compiler launcher as the test build.
+# setup-macos resolves the SDK, FFmpeg, QtKeychain and Homebrew paths once.
 set -euo pipefail
 
-if (( $# != 4 )); then
-    echo "usage: build-package.sh <arm64|x86_64> <qt prefix> <deps prefix> <out dir>" >&2
+if (( $# != 2 )); then
+    echo "usage: build-package.sh <arm64|x86_64> <out dir>" >&2
     exit 1
 fi
 arch=$1
@@ -24,29 +23,25 @@ esac
     { echo "::error::Rosetta builds are not supported"; exit 1; }
 [[ "$(sw_vers -productVersion)" == 15.* ]] ||
     { echo "::error::The macOS package requires a macOS 15 runner"; exit 1; }
-export MACOSX_DEPLOYMENT_TARGET=15.0
+: "${CIRRUS_CMAKE_PREFIX_PATH:?}" "${CIRRUS_PKG_CONFIG_EXECUTABLE:?}" "${CIRRUS_OPENSSL_ROOT:?}"
+: "${PKG_CONFIG_PATH:?}" "${CIRRUS_COMPILER_LAUNCHER:?}" "${MACOSX_DEPLOYMENT_TARGET:?}"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-qt=$(cd "$2" && pwd)
-deps=$(cd "$3" && pwd)
-mkdir -p "$4"
-out=$(cd "$4" && pwd)
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
 
 version=$(sed -nE 's/^project\(CirrusMusic VERSION ([0-9.]+).*/\1/p' "$root/CMakeLists.txt")
-build=${CIRRUS_PACKAGE_BUILD_DIR:-$root/build/package-macos-$arch}
+build=${CIRRUS_PACKAGE_BUILD_DIR:-$root/build-package-macos-$arch}
 stage=$build/stage
 app=$stage/Cirrus.app
-openssl=$(brew --prefix openssl@3)
-zstd=$(brew --prefix zstd)
-pkg_config="$(brew --prefix pkgconf)/bin/pkg-config"
 
-PKG_CONFIG_PATH="$deps/lib/pkgconfig" cmake -S "$root" -B "$build" -G Ninja \
+cmake -S "$root" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$qt;$deps;$openssl;$zstd" \
-    -DPKG_CONFIG_EXECUTABLE="$pkg_config" \
-    -DOPENSSL_ROOT_DIR="$openssl" \
-    -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    -DCMAKE_PREFIX_PATH="$CIRRUS_CMAKE_PREFIX_PATH" \
+    -DPKG_CONFIG_EXECUTABLE="$CIRRUS_PKG_CONFIG_EXECUTABLE" \
+    -DOPENSSL_ROOT_DIR="$CIRRUS_OPENSSL_ROOT" \
+    -DCMAKE_C_COMPILER_LAUNCHER="$CIRRUS_COMPILER_LAUNCHER" \
+    -DCMAKE_CXX_COMPILER_LAUNCHER="$CIRRUS_COMPILER_LAUNCHER" \
     -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
     -DBUILD_TESTING=OFF \

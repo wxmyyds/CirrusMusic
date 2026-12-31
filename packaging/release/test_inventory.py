@@ -60,6 +60,24 @@ class GitHubDraftInventoryTest(unittest.TestCase):
         self.assertNotIn('Cirrus-0.5.0-library-sources.tar.xz',
                          {path.name for path in self.dist.iterdir()})
 
+    def test_requires_both_native_macos_artifacts_before_release(self):
+        artifacts = self.dist.parent / 'artifacts'
+        shutil.rmtree(self.dist)
+        for arch in ('arm64', 'x86_64'):
+            with self.subTest(arch=arch):
+                # The other Mac may already have uploaded its DMG when this job fails.
+                name = f'cirrus-macos-{arch}'
+                missing = artifacts / name
+                self.assertTrue((missing / f'Cirrus-0.5.0-macos-{arch}.dmg').is_file())
+                saved = missing.rename(artifacts.parent / name)
+                try:
+                    result = self.run_inventory('--from-artifacts', str(artifacts))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"missing={{'{name}'}}", result.stderr)
+                    self.assertFalse(self.dist.exists())
+                finally:
+                    saved.rename(missing)
+
     def test_rejects_missing_extra_and_duplicate_assets(self):
         extra = {**self.assets[0], 'name': 'unexpected.zip'}
         for pages, message in [([self.assets[1:]], 'Missing GitHub draft assets'),

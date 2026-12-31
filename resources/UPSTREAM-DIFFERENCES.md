@@ -121,17 +121,17 @@ Windows/macOS 不套用上述 Linux 系统依赖规则，仍按各自原生 SDK/
 
 ## 10. 构建、测试和发布工作流
 
-fork 将测试和生产打包拆成不同的原生工作流：
+fork 使用原生工作流，日常测试不打包：
 
 - `ci.yml` 覆盖 Arch、Debian、Fedora 各 x86_64/aarch64，Windows x86_64/ARM64，macOS x86_64/ARM64，共十个原生测试目标；手动运行可筛选平台和架构，分支 push 使用完整矩阵。
 - `linux-build.yml`、`windows-build.yml`、`macos-build.yml` 负责生产包。Linux 可选择发行版和架构；Windows/macOS 可选择架构；构建在匹配的原生 runner 上进行，不使用跨架构模拟。
-- Linux 独立构建只负责构建选中的发行版包，不通过查询其他 CI 状态来决定是否继续；Release 通过 job 依赖确保测试成功后才构建。
+- Linux 独立构建只负责构建选中的发行版包，不查询其他 CI 状态。Release 复用每个架构的 Mac，在该架构测试通过后直接调用与独立构建相同的 `package-macos` 操作生成 DMG，不再二次排队。全矩阵测试和两份 DMG 均成功后，才启动 Linux、Windows 打包。
 - PR 不自动触发专门的 `pull_request` 工作流；需要依赖分支 push 或手动/可复用工作流结果。
 - Linux 平台 artifact 只包含一个对应的 `.pkg.tar.zst`、`.deb` 或 `.rpm`；Windows artifact 只包含 Inno Setup 安装器，不提供便携 ZIP；macOS artifact 包含 DMG。Actions 下载产生的外层 ZIP 只是 artifact 容器，不代表任何产品是便携 ZIP。
 - `Cirrus-<版本>-library-sources.tar.xz` 作为独立的 `cirrus-library-sources` artifact 上传，不混入 Arch、Debian 或 Fedora 平台安装包 artifact，也不进入二进制 Release；它发布到独立的 `v<版本>-sources` 发布，后续可原地替换内容。
 - Release 固定源码、校验版本和标签，等待三平台测试与构建完成后检查平台/架构资产、文件名、数量、空文件、重复项和 SHA-256，再发布资产。
 
-主要文件：`.github/workflows/ci.yml`、`.github/workflows/linux-build.yml`、`.github/workflows/windows-build.yml`、`.github/workflows/macos-build.yml`、`.github/workflows/release.yml`、`.github/actions/setup-*/action.yml` 和 `tools/ci/select-native-matrix.py`。
+主要文件：`.github/workflows/ci.yml`、`.github/workflows/linux-build.yml`、`.github/workflows/windows-build.yml`、`.github/workflows/macos-build.yml`、`.github/workflows/release.yml`、`.github/actions/setup-*/action.yml`、`.github/actions/package-macos/action.yml` 和 `tools/ci/select-native-matrix.py`。
 
 ## 11. 更新来源、工程资源和旧入口
 
